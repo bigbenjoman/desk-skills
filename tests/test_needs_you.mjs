@@ -1790,7 +1790,8 @@ t('an open PR offers no drop', N.record({ word: 'eta', ticket: 'E-2', action: 'd
 
 // ---- A parked or session ticket can be dropped: it leaves its batch and its clean worktree is removed,
 // refused naming the worktree and what it holds while that has work origin lacks. Recommended first
-// where the park says the ticket has no worker work.
+// where the park says the ticket has no worker work, or that merged PRs already delivered it.
+const { coveredPark } = await import('../desk/bin/covered.mjs');
 const benStep = 'This is a Ben-step, so there is no worker work: will you take it off the autopilot queue and free its clean worktree?';
 const dpRoot = join(T, 'repos', 'dropper'), dpWt = (k) => join(T, 'dropper-worktrees', k);
 put('dropper', { port: 5010, beat: 1, supervised: true, tickets: {
@@ -1798,6 +1799,8 @@ put('dropper', { port: 5010, beat: 1, supervised: true, tickets: {
   'P-2': { ...parked('A', 30, 'Which copy?'), worktree: dpWt('P-2'), branch: 'fix/P-2' },
   'P-3': parked('C', 20, 'lane C: build it in an interactive desk-ticket session; no worker work is left'),
   'P-4': parked('C', 10, 'lane C: the plan needs agreeing'),
+  'P-5': parked('A', 5, coveredPark({ ticket: 'P-5', existing_coverage: [{ path: 'src/a.spec.ts', target: 'criteria', covered: 1, total: 2 }],
+    delivered: { by: [{ ticket: 'P-0', pr: 7, files: ['src/a.ts'] }], untested: ['AC2', 'AC3'] } }, join(T, 'no-asks'))),
 } });
 const dpGit = (...a) => spawnSync('git', ['-C', dpRoot, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
 dpGit('commit', '-q', '--allow-empty', '-m', 'base'); dpGit('update-ref', 'refs/remotes/origin/main', 'HEAD');
@@ -1811,6 +1814,9 @@ t('DS-556 AC3 the resume it displaced keeps its reason as a note', dp['P-1']?.ac
 t('DS-556 any other park offers drop before not-now, unrecommended', dpActs('P-2'), 'resume*,drop,not-now');
 t('DS-556 AC3 a session park saying it has no worker work recommends drop first', `${dp['P-3']?.kind} ${dpActs('P-3')}`, 'session drop*,open,done,not-now');
 t('DS-556 any other session park offers drop too', dpActs('P-4'), 'open*,done,drop,not-now');
+t('DS-2116 AC1 AC2 a park saying merged PRs delivered the ticket recommends drop first, and names the untested criteria',
+  `${dpActs('P-5')} ${dp['P-5']?.actions[0][1].split(',')[0]} | ${dp['P-5']?.need.split('. Build it anyway')[0]}`,
+  'drop*,resume,not-now merged PRs already delivered it | already delivered by P-0 #7: src/a.ts. Test gap: no test covers `AC2`; `AC3`. Desk recommends drop, and only you choose it');
 const drop1 = N.record({ word: 'dropper', ticket: 'P-1', action: 'drop' });
 t('DS-556 AC1 drop takes it out of its batch and removes its clean worktree and branch',
   `${drop1.ok} ${'P-1' in queueOf('dropper').tickets} ${existsSync(dpWt('P-1'))} ${dpGit('branch', '--list', 'fix/P-1').stdout.trim()}|`, 'true false false |');

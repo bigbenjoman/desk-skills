@@ -232,6 +232,7 @@ import {
   browserRead,
   capacityText,
   designParkUrls,
+  dropAdvice,
   gitHeld,
   gitHold,
   heldBehindOf,
@@ -243,7 +244,6 @@ import {
   moveOffer,
   moveTarget,
   neverStep,
-  noWorkerWork,
   openQuestion,
   ownPr,
   passRuns,
@@ -733,14 +733,14 @@ const sessionWhy = (q) => { const s = neverStep(q); return s ? `a worker can't $
 const handBack = (r, t) => (t.worktree && t.branch && !neverStep(parkText(r, t))
   ? [['resume', null, 'once its step is done, resume "<what you did>" hands it back to a worker that starts at self-review, or from the beginning if nothing was built yet']] : []);
 // Every parked or session item can be dropped out of its batch (queue.mjs drop, which removes its clean
-// worktree). Where its park says it has no worker work, drop comes first as the recommendation and the
+// worktree). Where its park recommends it (dropAdvice), drop comes first as the recommendation and the
 // item's own first action keeps its reason as a note; otherwise drop is offered just before not-now.
-const DROP_WHY = 'its worker says nothing is left for a worker to do, so sending it back would only stop it again: drop takes it out of the batch and removes its clean worktree, and leaves Jira as it is';
 const DROP_NOTE = 'drop takes it out of the batch and removes its worktree, refused while that holds unpushed work; Jira is left as it is';
 function withDrop(r, t, actions) {
-  if (noWorkerWork(parkText(r, t))) {
+  const advice = dropAdvice(parkText(r, t));
+  if (advice) {
     const [[name, why, note], ...rest] = actions;
-    return [['drop', DROP_WHY], [name, null, note ?? why], ...rest];
+    return [['drop', advice], [name, null, note ?? why], ...rest];
   }
   const at = actions.findIndex(([a]) => a === 'not-now');
   return at < 0 ? [...actions, ['drop', null, DROP_NOTE]] : [...actions.slice(0, at), ['drop', null, DROP_NOTE], ...actions.slice(at)];
@@ -3016,7 +3016,7 @@ function itemFor(r, x, reads, finds) {
     const actions = [['requeue', 'its worker gave up; requeue sends it back for a new worker to start again'], ['not-now']];
     // With no reason of its own recorded, its need is its park in plain words, not the raw question.
     const said = String(t.failed?.why ?? '').trim() ? '' : parkNeed(parkText(r, t));
-    return shipped({ kind: 'stopped', need: said ? `worker stopped: ${said}` : needText(r, x), rawNeed: said ? `worker stopped: ${one(parkText(r, t))}` : needText(r, x), actions: [...(noWorkerWork(parkText(r, t)) ? withDrop(r, t, actions) : actions), ...moveAction(r)] });
+    return shipped({ kind: 'stopped', need: said ? `worker stopped: ${said}` : needText(r, x), rawNeed: said ? `worker stopped: ${one(parkText(r, t))}` : needText(r, x), actions: [...(dropAdvice(parkText(r, t)) ? withDrop(r, t, actions) : actions), ...moveAction(r)] });
   }
   // Held by open tickets outside the batch, its question on them open. Admitting comes first when every
   // blocker no batch holds is the person's to queue (notAdmittable); when one is its owner's or under way,
