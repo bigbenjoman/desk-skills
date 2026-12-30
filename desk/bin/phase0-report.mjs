@@ -10,7 +10,7 @@
 //       admitted earlier; these cover queue tickets, excluding spend with no queue row or before current admission, and
 //       `rework` is the rows' cost-weighted rework share by cause (rework.mjs)
 //   node phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--attempt <id>] [--runner <claude|codex>] [--subscription <name>] [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>]
-//       [--router-trial <pilot|control>] [--escalate <step>] [--text-step <yes|no>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]
+//       [--router-trial <pilot|control|live>] [--escalate <step>] [--text-step <yes|no>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]
 //       one JSON line for spawn-worker.sh to append to $DESK_STATE/workers/<KEY>.runs.jsonl, and with
 //       --log the desk_spawn line worker-cost.mjs reads appended to that log
 //
@@ -79,7 +79,7 @@ export function spawnLine({ ticket, session, attempt = null, runner = null, subs
     ...(modelFallback ? { model_fallback: modelFallback } : {}),
     ...(modelFallback && modelFallbackWhy ? { model_fallback_why: modelFallbackWhy } : {}),
     ...(finderFallback ? { finder_fallback: finderFallback } : {}),
-    // Which side of the router trial it is (pass/router-trial-run.mjs), whose model the trial chose.
+    // Which side of the router trial it is, or `live` for live routing (pass/router-live-run.mjs), whose model that chose.
     ...(routerTrial ? { router_trial: routerTrial } : {}),
     // The escalation step a fix try started as (fix-tries.mjs escalationStep), from pass.mjs's
     // AUTOPILOT_ESCALATE, for the usage ledger's escalated flag (usage-ledger.mjs).
@@ -863,7 +863,7 @@ export const SUBCOMMANDS = {
     'spawn-line'(args, opt) {
       const ticket = opt('--ticket');
       const session = opt('--session');
-      if (!ticket || !session) { console.error('usage: phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--attempt <id>] [--runner <claude|codex> [--codex-home <login folder>]] [--subscription <name>] [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>] [--router-trial <pilot|control>] [--escalate <step>] [--text-step <yes|no>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]'); process.exit(2); }
+      if (!ticket || !session) { console.error('usage: phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--attempt <id>] [--runner <claude|codex> [--codex-home <login folder>]] [--subscription <name>] [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>] [--router-trial <pilot|control|live>] [--escalate <step>] [--text-step <yes|no>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]'); process.exit(2); }
       const start = { session, stage: opt('--stage'), model: opt('--model'), effort: opt('--effort') };
       if (opt('--log')) { try { appendFileSync(opt('--log'), spawnEvent(start)); } catch { /* a record that cannot be written never stops a spawn */ } }
       // A Codex start's sign-in is its own login folder's, never the default ~/.codex.

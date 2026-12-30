@@ -530,6 +530,7 @@ say('reply', result(GOOD));
   r = preflight({ ...codexEnv, DESK_CONFIG: TEMPLATE });
   t('DS-1481 AC1 a Codex review model the catalog omits, with none to stand in, refuses the spawn, with no call made', [r.status, r.calls.length, existsSync(join(T, 'codex-calls')), /refusing to spawn/.test(r.out)], [1, 0, false, true]);
   t('DS-1481 AC1 naming the row, each role, the model and the models the login offers', ['finder', 'refuter'].map((role) => r.out.includes(`CODEXCAT FAIL     (config §3b Codex review (codex-models) ${role} model gpt-6.1-sol is not in this Codex login's catalog (${cache}), which offers gpt-reserve, codex-auto-review)`)), [true, true]);
+  t('and it says it cost nothing, once, so no router limit counts it as an unknown cost', r.out.match(/^\[preflight\] cost=.*$/gm), ['[preflight] cost=0 turns=0']);
   // A ticket that codes on a Codex subscription is refused the same way, before its Codex coding
   // worker's own preflight (codex-worker.mjs) makes any call: here its login lists the coding model, which
   // could stand in, so the review row names a listed model desk cannot verify.

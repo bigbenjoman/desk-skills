@@ -62,6 +62,7 @@ import { localProblems } from './local-inference.mjs';
 import { QUESTIONS, SKIP, assess, has, only, plain, settingsPath, unit } from './model-router-classify.mjs';
 import { contextWindow } from './model-windows.mjs';
 import { isFable } from './models-common.mjs';
+import { readCatalog } from './codex-catalog.mjs';
 import { codexReading } from './codex-login.mjs';
 import { codexLogins } from './codex-usage.mjs';
 import { readSubscriptions, subTitle, toolDefault } from './logins.mjs';
@@ -238,9 +239,15 @@ export function claudeRouteReading(now, { route = claudeRouteLogin({ now }), rea
   return route.missing ? { missing: route.missing } : read({ login: route.login, now });
 }
 const claudeReading = (now) => claudeRouteReading(now);
+const codexDefaultLogin = () => toolDefault(readSubscriptions(subscriptionsPath()), 'codex') ?? codexLogins()[0] ?? null;
 function codexDefaultReading(now) {
-  const login = toolDefault(readSubscriptions(subscriptionsPath()), 'codex') ?? codexLogins()[0] ?? null;
+  const login = codexDefaultLogin();
   return login?.dir ? codexReading(login, now) : null;
+}
+// A Codex route's window as its login's own model catalog gives it, where it does.  -> { context_tokens } | {}
+function catalogWindow(c) {
+  const dir = c.provider === 'codex' ? codexDefaultLogin()?.dir : null, tokens = dir ? readCatalog({ CODEX_HOME: dir }).contexts?.[c.model] : null;
+  return tokens ? { context_tokens: tokens } : {};
 }
 const resetAt = (s) => new Date(s * 1000).toISOString();
 const someWindow = (r) => !!(r && (r.five_hour || r.seven_day));
@@ -306,11 +313,12 @@ function tokenPassStanding(lever, at, { rows, results, providers, subs, snapshot
 //   snapshots (the endpoint subscriptions and the quota snapshot's rows, read when absent), and the gate's plansOf, ledger, settings and env
 // A local route has no allowance to read, and its host is never asked.
 //   -> { allowance: 'ok' | 'exhausted' | 'unread' | 'unusable' | 'no_login' | 'none', bench?: 'passed' | 'unpassed', why?,
-//        resets_at?: when an exhausted login's window or Token Pass credit resets (ISO), as_of?, price?: its plan's allowance, priced }
+//        resets_at?: when an exhausted login's window or Token Pass credit resets (ISO), as_of?, price?: its plan's allowance, priced,
+//        context_tokens?: a Codex model's window (catalogWindow) }
 export function readStanding(c, at, { rows = null, results, providers, readings, pricing, subs, snapshots, ...opts } = {}) {
   if (isLocal(c)) return { allowance: 'none' };
   const lever = leverOf(c);
-  if (!isEndpointModel(lever)) return subscriptionStanding(c, at, { ...readings, pricing });
+  if (!isEndpointModel(lever)) return { ...subscriptionStanding(c, at, { ...readings, pricing }), ...catalogWindow(c) };
   if (c.provider === VERCEL_TOKEN_PASS.kind) return tokenPassStanding(lever, at, { rows, results, providers, subs, snapshots, pricing });
   const endpointWhy = (v) => workerEndpoint(v, { providers }).why ?? null;
   const hold = endpointGate({ rows, results, endpointWhy, ...opts, now: at })(lever);
@@ -363,8 +371,8 @@ export function takeSnapshot({ policy, digest: policyDigest }, { now = Date.now(
 
 // A route's window: a candidate of the Models data's as its route there gives it, a local one's as the policy
 // does, a Claude model's from its family and version, and any other model's as model-windows.json records it
-// under `<provider>/<model>`.
-const windowOf = (c) => (isLocal(c) ? c.local?.context_tokens ?? null : c.context_tokens ?? contextWindow(c.provider === 'claude' ? c.model : `${c.provider}/${c.model}`));
+// under `<provider>/<model>`, else, for Codex, as its standing `s` has it.
+const windowOf = (c, s) => (isLocal(c) ? c.local?.context_tokens ?? null : c.context_tokens ?? contextWindow(c.provider === 'claude' ? c.model : `${c.provider}/${c.model}`) ?? s?.context_tokens ?? null);
 
 // `login` and `password` may hold a break of their own, as `LogInForm` does once split into `Log-In-Form`.
 const SENSITIVE = /(^|[^a-z])(o?auth|authentication|authorization|log[-_]?ins?|credentials?|secrets?|pass[-_]?words?|payments?|billing|legal|privacy|permissions?|migrations?)([^a-z]|$)/i;
@@ -408,7 +416,7 @@ export function eligibility(policy, snapshot, { sensitivity = null } = {}) {
     if (!q.harnesses.includes(c.harness)) why.push('harness_unsupported');
     if (!c.tools.length) why.push('tools_unknown');
     else if (!q.tools.every((t) => c.tools.includes(t))) why.push('tools_insufficient');
-    const window = windowOf(c);
+    const window = windowOf(c, s);
     if (window == null) why.push('context_unknown');
     else if (window < q.context_tokens) why.push('context_insufficient');
     if (c.data_handling == null) why.push('handling_unknown');
