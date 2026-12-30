@@ -232,6 +232,7 @@ import {
 import {
   followOnPending,
   hostFault,
+  lastEnding,
   lastStage,
   logStage,
   postMergeUnmade,
@@ -723,7 +724,7 @@ function exitedOnPark(t) {
   const spawned = lines.findLastIndex((l) => l.startsWith('{"type":"desk_spawn"'));
   if (spawned < 0) return null;
   const round = lines.slice(spawned + 1).join('\n');
-  const end = workerMarkers(round).findLast(([k]) => ['AUTOPILOT_PARK', 'AUTOPILOT_DONE', 'AUTOPILOT_HANDOFF', 'AUTOPILOT_REBOOT'].includes(k));
+  const end = lastEnding(round);
   const markers = workerMarkers(text);
   if (end?.[0] !== 'AUTOPILOT_PARK' || !end[1].trim() || markers.some(([k]) => k === 'AUTOPILOT_LINK')) return null;
   if (passRunning()) return null;

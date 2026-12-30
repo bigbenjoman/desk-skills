@@ -283,6 +283,9 @@ export const statusChecks = (rollup) => latestPerCheck(normaliseRollup(rollup)).
 // the confirming read before a rerun (gh-confirm.mjs beforeWrite) also matches by their bare name.
 export const failedLatest = (checks) => latestPerCheck(checks).filter((c) => c.status === 'completed' && FAILED.has(c.conclusion));
 export const failedChecks = (checks) => failedLatest(checks).map((c) => (c.workflow ? `${c.workflow} / ${c.name}` : c.name));
+// The `required` checks every latest run of which passed, by name: what `gate.mjs pr` reports as
+// `checksPassed`, and what the merge's confirming read finds queued or running again.
+export const requiredPassed = (checks, required) => required.filter((n) => { const runs = latestPerCheck(checks).filter((c) => c.name === n); return runs.length > 0 && runs.every(requiredPasses); });
 
 // Whether workflow run `r` (as readRuns lists it) is superseded: a run of the same workflow at the same
 // commit, for the same event, created after it (a higher run id, which GitHub gives in creation order) has
@@ -1306,7 +1309,7 @@ async function prView(repo, n, fields, { shadowExtra = '', kept = null } = {}) {
   const shadowing = !kept && !!SH?.shadowActive();
   const args = ['pr', 'view', n, '--repo', repo, '--json', `${fields}${shadowing ? shadowExtra : ''}`];
   const pr = JSON.parse(kept ? kept.through(args, gh, { proven: true }) : gh(args));
-  if (shadowing) SH.shadowRead({ repo, n, reader: 'gate', view: pr, normalise: normaliseRollup });
+  if (shadowing) SH.shadowRead({ repo, n, reader: 'gate', view: pr, normalise: normaliseRollup, latest: latestPerCheck, passes: requiredPasses });
   return { ...pr, read: 'live' };
 }
 
@@ -1451,7 +1454,7 @@ export const SUBCOMMANDS = {
           holdsMet: owned.satisfied.map(({ glob, why }) => ({ glob, why })),
           defaultBranch, holdsApply: pr.baseRefName === defaultBranch,
           autoMergeHold: autoMergeHold({ required, extra }),
-          waiver, files: filesOk ? files : null, read: pr.read, checksFailed: failedChecks(checks),
+          waiver, files: filesOk ? files : null, read: pr.read, checksFailed: failedChecks(checks), checksPassed: requiredPassed(checks, required),
           designDir, designFiles: design.files, designLegacy: design.legacy, designFixes: design.fixes,
           designRefusal: design.files.length ? designRefusal(design.files, designDir, design.fixes) : null,
         }));

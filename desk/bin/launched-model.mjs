@@ -86,11 +86,12 @@ export function legacyIdentity({ model, runner, effort, at }, { models = [], ali
 }
 
 // The step that chose a start's model in place of the worker-model arm, from its record, or null:
-// `escalation` for a Fable try (a rebuild or clean one starts on the ticket's own model), or
-// `stage7-text-model` for a Stage 7 start on §3b's text model or the text-model lever's. A Stage 7 record
+// `escalation` for a Fable try (a rebuild or clean one starts on the ticket's own model), `router-trial` for a
+// start the router trial made (pass/router-trial-run.mjs), or `stage7-text-model` for a Stage 7 start on §3b's text model or the text-model lever's. A Stage 7 record
 // with no `text_step` does not say what chose its model, so it is read as the text model's.
 export function modelStep(rec, stage = rec?.stage) {
   if (rec?.escalate === 'fable') return 'escalation';
+  if (rec?.router_trial) return 'router-trial';
   return rec?.text_step || (/^7\b/.test(String(stage ?? '')) && rec?.text_step == null) ? 'stage7-text-model' : null;
 }
 
@@ -186,8 +187,8 @@ function launchedOff(s, want, pin, registry) {
   if (s.model_fallback || movedModel(pin, registry)) return 'model';
   return s.launched_model && s.model && s.model !== 'default' && !isModel(s.model, s.launched_model) ? 'model' : null;
 }
-// Each of `arms`' worker starts (the lever's `mechanism.starts`, a Fable escalation's left out, as its own
-// model and effort are set by the escalation) over per-ticket `rows`, one with none there too. A start with
+// Each of `arms`' worker starts (the lever's `mechanism.starts`, a Fable escalation's and the router trial's
+// left out, as each sets its own model and effort) over per-ticket `rows`, one with none there too. A start with
 // no spawn record counts, as nothing says it was not a worker start.
 //   -> { <arm>: { starts, matched, mismatched, unrecorded, effort, model } }
 export function effortProof(rows, arms, registry = REGISTRY) {
@@ -199,7 +200,7 @@ export function effortProof(rows, arms, registry = REGISTRY) {
     if (!n) continue;
     const back = r.pin?.rollbacks?.[EFFORT_LEVER];
     for (const s of r.start_records ?? []) {
-      if (s.stage != null && (!starts.includes(String(s.stage)) || s.escalate === 'fable')) continue;
+      if (s.stage != null && (!starts.includes(String(s.stage)) || s.escalate === 'fable' || s.router_trial)) continue;
       const want = back && Date.parse(s.at ?? '') >= Date.parse(back.at ?? '') ? back.to : arm;
       const off = launchedOff(s, want, r.pin, registry);
       n.starts += 1;
