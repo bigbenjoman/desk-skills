@@ -109,6 +109,20 @@ const { threw, calls } = withNoIo(() => {
       `no reboot was seen within 20 min (config §3b "${DRAIN}") of when it stopped for a planned reboot`);
   }
 
+  // A green PR no merge driver merges: which line it gets, whose step it is, and which of them give the merge command.
+  {
+    const theirs = { cause: 'others-step', who: 'Chris Anthony' };
+    const wait = (x = {}, s = {}) => { const r = S.greenPrWait('T-1', { pr: 7, ...s }, { whose: 'step', rows: 'ROWS', repo: 'acme/widgets', ...x }); return [r.cause, /^T-1: ([A-Z ]+) — PR #7 /.exec(r.line)?.[1], /gate\.mjs may-arm 7 --merge/.test(r.line)]; };
+    const changes = { reviewDecision: 'CHANGES_REQUESTED' };
+    t('DS-2107 AC2 a green PR nothing holds is ready to merge, by the guarded command', j(wait()), j(['step', 'READY TO MERGE', true]));
+    t('and is another person\'s step where the ticket is theirs', j(wait({ whose: theirs })), j([theirs, 'READY TO MERGE', true]));
+    t('one this pass sent a try waits for it, with no merge command', j(wait({ sent: 'review' })), j(['handoff', 'MERGE HELD', false]));
+    t('one whose owed review could not be posted is the person\'s step', j(wait({ sent: 'stuck' })), j(['step', 'MERGE HELD', false]));
+    t('one that still owes a review waits for it', j(wait({ owed: true })), j(['rerun', 'MERGE HELD', false]));
+    t('changes requested come first, with the command only where no try was sent and no review is owed', j([wait({}, changes), wait({ sent: 'fix' }, changes), wait({ owed: true }, changes)]), j([['step', 'CHANGES REQUESTED', true], ['step', 'CHANGES REQUESTED', false], ['step', 'CHANGES REQUESTED', false]]));
+    t('but not before a stuck review, nor where §3 merge-feedback-first is no', j([wait({ sent: 'stuck' }, changes)[1], wait({ feedbackFirst: false }, changes)[1]]), j(['MERGE HELD', 'READY TO MERGE']));
+  }
+
   // Live reads config.
   t('a §4 Live reads row that parses says nothing', S.liveReadsUnparsed({ errors: [], reads: [] }), null);
   t('one that does not names what does not parse', S.liveReadsUnparsed({ errors: ['"x"'], reads: [] }),

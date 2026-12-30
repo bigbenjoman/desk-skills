@@ -282,7 +282,7 @@ with `status` `idle`: keep the loop going. Two states come to you as an exit 11,
   git has a PR naming it on the batch's base and none still open (merged into it, or its merge
   commit reached or held there): a PR merged into the default branch the base has not synced is
   not on it. One Done in Jira whose PR is still open is raised once, as a desk-needs-you triage
-  item naming the PR: merge or close it, or reopen the blocker. One Done in Jira for a
+  item naming the PR: merge it with the command the item gives, close it, or reopen the blocker. One Done in Jira for a
   day or more (its resolution date) whose PR merged into another branch no PR has promoted is raised
   once, as a desk-needs-you `held` item naming that branch and its promotion PR's state (none,
   draft, open or red), and desk-q shows that state in place of a date: the user promotes the branch

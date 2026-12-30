@@ -7,6 +7,7 @@
 // again each pass.
 import * as E from '../desk-env.mjs';
 import { openingCommit } from '../base-sync.mjs';
+import { mergeCommand } from '../gate.mjs';
 
 const lastLine = (s) => String(s ?? '').trim().split('\n').pop();
 
@@ -65,14 +66,16 @@ export function openPromotion({ path, carry, title, epic, feature, repo, base, s
       : c.why);
     return;
   }
+  // The PR has no number until it is open.
+  const pinned = `pinned to its head (\`${mergeCommand('<n>', repo, { method: 'merge' })}\`)`;
   const body = asEpic ? [
     `Epic PR for ${epic}: every child the batch merged into \`${base}\`, landing on \`${source}\` as one change.`,
     '',
-    `It stays draft until a review worker's review is clean at its head, then leaves draft, and the merge driver merges it once it is green, as it merges a child (config §3 pr-merge-green). A §4 Merge hold it touches, or one its children carried, leaves the merge to a person.`,
+    `It stays draft until a review worker's review is clean at its head, then leaves draft, and the merge driver merges it once it is green, as it merges a child (config §3 pr-merge-green). A §4 Merge hold it touches, or one its children carried, leaves the merge to a person, ${pinned}.`,
   ].join('\n') : [
     `Promotion PR for ${epic ?? 'this feature'}: everything the batch merges into \`${base}\`, landing on \`${source}\` as one feature.`,
     '',
-    `It stays draft while the batch runs. Each time ${sliceSize} children have merged into \`${base}\` since the last promotion, a child labelled \`milestone\` merges, or the last child merges, the base gate merges \`${source}\` in and runs every acceptance spec and the repo's Typecheck, Lint and Unit tests there, and marks it ready only when they pass. Merging it is a person's call; once it merges, the next promotion PR opens for the children still to come.`,
+    `It stays draft while the batch runs. Each time ${sliceSize} children have merged into \`${base}\` since the last promotion, a child labelled \`milestone\` merges, or the last child merges, the base gate merges \`${source}\` in and runs every acceptance spec and the repo's Typecheck, Lint and Unit tests there, and marks it ready only when they pass. Merging it is a person's call, ${pinned}; once it merges, the next promotion PR opens for the children still to come.`,
   ].join('\n');
   // A promotion PR for no epic key carries §4 Ticketless PR label, as a repair does (pushDraft). Whether a
   // failed create opened it anyway is always read live: a write has just been tried.
