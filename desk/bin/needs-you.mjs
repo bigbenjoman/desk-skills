@@ -347,6 +347,7 @@ import {
   ticketlessWaiver,
   userOnlyPriorities,
 } from './desk-env.mjs';
+import * as QC from './desk-q-conflict.mjs';
 import { dayAndTime } from './desk-q-eta.mjs';
 import { seatOwed } from './desk-q-merge-holds.mjs';
 import {
@@ -360,7 +361,6 @@ import {
   busyPark,
   capital,
   checkoutOf,
-  conflictRecord,
   gateHeldAt,
   ghRepoOf,
   heldAsks,
@@ -443,8 +443,13 @@ import {
   followGit,
   saveFollowGit,
 } from './follow-git.mjs';
+import {
+  readFault,
+  readNote,
+} from './follow-reads.mjs';
 import { sessionsOn } from './follow-session.mjs';
 import {
+  DESKS,
   FOLLOW_BROKEN_RETRY_MS,
   broken,
   checkOf,
@@ -453,10 +458,10 @@ import {
   followDueAt,
   followKind,
   followRunning,
-  followWaited,
   followWho,
   needsLive,
   settled,
+  stepWaited,
 } from './follow-steps.mjs';
 import * as FW from './follow-waits.mjs';
 import {
@@ -492,6 +497,7 @@ import {
 import {
   MAX_BYTES,
   NAMED_MAX_BYTES,
+  readsRow,
   saveNamedFixtures,
 } from './live-read.mjs';
 import { claudeAccount } from './logins.mjs';
@@ -798,7 +804,7 @@ const prShut = (pr, state) => (state === 'MERGED' ? `PR #${pr} is merged, so no 
 // one: the queue writes that record it (`sets`), the head it was read at, and what comes next; else null.
 function conflictFree(r, t, v) {
   const ps = t.pr_status ?? {}, w = prWhy(r, t) ?? {};
-  const draft = w.code === 'draft' && conflictRecord(t.undraft);
+  const draft = (w.code === 'draft' || (w.code === 'conflict' && ps.isDraft === true)) && QC.conflictRecord(t.undraft);
   const stuck = w.code === 'stuck' && !w.stuck.checks.length && /conflict/.test(String(w.stuck.why ?? ''));
   if (!draft && !stuck && w.code !== 'conflict') return null;
   if (v.state !== 'OPEN' || v.mergeable !== 'MERGEABLE' || v.mergeStateStatus === 'DIRTY') return null;
@@ -1037,7 +1043,8 @@ function conflictPlain(r, t, n, base, why = '') {
   const done = /; the last try said: (.+)$/.exec(why)?.[1] ?? lastTrySaid(t);
   const said = done ? one(/\bsaid=(.+)$/.exec(done)?.[1] ?? done) : '';
   const how = made ? `${REPAIRED} it${said ? `: its last repair said "${said}"` : ''}` : 'no repair by desk has tried it yet';
-  const files = /^still in conflict with .+? repairs, the most one PR gets: ([^;]+)/.exec(why)?.[1];
+  // The files it conflicts on now, else those a reason at the repair cap names.
+  const files = QC.conflictShown(t)?.join(', ') || /^still in conflict with .+? repairs, the most one PR gets: ([^;]+)/.exec(why)?.[1];
   return `${n} is in conflict with ${base ?? 'its base'}${files ? ` in ${files}` : ''}, and ${how}. Resolve the conflict on its branch; ${thenMerge(r, t)}.`;
 }
 
@@ -1247,7 +1254,7 @@ function prPlain(r, t, gapLines = null, reads = null) {
     case 'merge-ref': return `${n} looks stuck on GitHub: ${plainWords(w.text).replace(/: push a new commit .*$/, '')}. Push a new commit to its branch (an empty one will do) for a fresh merge ref, or open a new PR from it; desk then merges it once it is green.`;
     // A note the merge driver holds it under (desk-q-merge-holds.mjs blockedNote), whose own words may ask it already.
     case 'blocked': return `The merge driver holds ${n}: ${plainWords(w.text)}. ${capital(w.step)}; ${thenMerge(r, t)}.`;
-    case 'conflict': return conflictPlain(r, t, n, w.base);
+    case 'conflict': return conflictPlain(r, t, n, w.base, w.text);
     case 'red': {
       const red = ask ? ask.left : w.names;
       return `${n} has ${red.length === 1 ? 'a failing check' : `${red.length} failing checks`}, ${andList(red.map((c) => `"${c}"`))}, and nothing here re-runs or repairs ${red.length === 1 ? 'it' : 'them'}. Fix or re-run ${red.length === 1 ? 'it' : 'them'}; ${thenMerge(r, t)}.${also}`;
@@ -1675,7 +1682,8 @@ function planFirstItems(r) {
 // that row's value. A step that only reads CI, desk's logs or desk's state is a follow-step checker's
 // (follow-steps.mjs), which the pass starts: it is held off the list while one runs or is still to,
 // gone once one passed it, and listed with what it found once one failed it. So is one marked as needing a
-// desk session (follow-session.mjs), where one may run here. Every other step is the
+// desk session (follow-session.mjs), where one may run here, and one naming a live read config has for it
+// (follow-reads.mjs), listed too once 14 days have not shown what it waits for. Every other step is the
 // person's. Done records them settled (follow_on_done) and the item leaves the list.
 const FOLLOW = 'follow:';
 export { outAt };
@@ -1744,20 +1752,21 @@ function gateHeld(r, t, s, reads = null) {
   const at = entry ? Date.parse(git(['log', '-1', '--format=%cI', entry]) ?? '') : NaN;
   return { held: true, note: null, on: 'production', ...(Number.isFinite(at) ? { at } : {}) };
 }
-// Whether step `s` of ticket `t` in queue `q` of repo `slug` has its gate held, for the pass's follow-step
+// The gate of step `s` of ticket `t` in queue `q` of repo `slug`, for the pass's follow-step
 // checker (pass/follow-steps.mjs), which runs a step only once needs-you would list it.
-export const followGateHeld = (slug, q, t, s) => gateHeld({ slug, q }, t, s).held;
+export const followGate = (slug, q, t, s) => gateHeld({ slug, q }, t, s);
 // A ticket's steps split by their gates: `ready` listed now (each with its note, `checked` where it is a
 // checker's to run, and `failed`, the checker's record, where one failed it), `waiting` not yet, and `later`
 // ({ s, due, on }) one its delay (follow-steps.mjs followDelayMs) or condition (follow-waits.mjs) holds back. A step
 // a checker passed is none, nor a runnable one not yet passed or failed while its checker or its report runs
-// (followRunning) or, until it has waited too long for one (followWaited), is still to.
+// (followRunning) or, until it has waited too long for one (stepWaited), is still to.
 function followSplit(r, t, now = Date.now(), reads = null) {
   const ready = [], waiting = [], later = [];
   const labels = personStepLabels(r.slug);
   const out = timeOf(outAt(r.q, t)) ?? now;
   const running = followRunning(t, now);
   const sessions = t.follow_on.some((s) => s.session) && sessionsOn(repoPermission(r.slug, 'autopilot-workers'));
+  const row = readsRow(r.slug, t.follow_on);
   for (const s of t.follow_on) {
     // An upload step for a PR the ticket has since moved off never falls due (harvest.mjs staleUpload).
     if (staleUpload(s, t.result?.pr)) continue;
@@ -1766,15 +1775,16 @@ function followSplit(r, t, now = Date.now(), reads = null) {
     // A source found broken is listed at once, waiting on its fix, whether or not a checker runs it again.
     const found = settled(c) || broken(c), hold = found ? null : FW.followHold(t, s, out, now), due = followDue(s, out, now);
     if (!found && (!due || hold?.waiting)) { later.push({ s, due: due ? null : followDueAt(s, out), on: hold?.on }); continue; }
-    const kind = followKind(s, labels, { sessions });
-    const waited = followWaited(t, s, out, now, kind);
+    const kind = followKind(s, labels, { sessions, reads: row });
     const g = gateHeld(r, t, s, reads);
     if (!g.held) { waiting.push(s); continue; }
+    const waited = stepWaited(t, s, out, now, kind, g, r.live);
     // A step a checker ran stays its own, whatever the labels read now.
-    const checked = found || (!hold && ['runnable', 'session'].includes(kind));
+    const checked = found || (!hold && DESKS.includes(kind));
     const runnable = checked && !found;
     if (runnable && (running || !waited)) continue;
-    const note = [g.note, hold?.note, runnable && `no ${kind === 'session' ? 'desk session' : 'follow-step checker'} has passed or failed it yet`].filter(Boolean).join('; ') || null;
+    const open = kind === 'read' && c?.result === 'pending' ? readNote(c) : `no ${kind === 'session' ? 'desk session' : 'follow-step checker'} has passed or failed it yet`;
+    const note = [g.note, hold?.note, !found && readFault(s, row), runnable && open].filter(Boolean).join('; ') || null;
     ready.push({ s, note, on: g.on, at: g.at, checked, ...(found ? { failed: c } : {}) });
   }
   return { ready, waiting, later };
@@ -2849,7 +2859,7 @@ function deadRootItems(batches, inScope = batches) {
 // GitHub; without it only those repos' queues are read. A step that is another person's is theirs, for
 // information (step-owner.mjs handed), but for a park collect groups under one of the person's config rows.
 export function itemOf(r, x, reads = null, finds = reads) {
-  const item = itemFor(r, x, reads, finds), t = x.t;
+  const t = x.t, own = itemFor(r, x, reads, finds), item = x.pr ? QC.withConflictFiles(t, own, r.ctx?.base) : own;
   if (!SO.HANDED_KINDS.includes(item.kind) || OW.personsOwn(r, t)) return item;
   return SO.handed(r, t, item, { w: x.pr ? prWhy(r, t) : null, assignee: triageOf(r, t.key)?.assignee, text: x.pr ? '' : parkText(r, t), mine: () => item.kind === 'parked' && ownRowPark(r, t) });
 }
@@ -2930,7 +2940,7 @@ function itemFor(r, x, reads, finds) {
     return { kind: 'base-push', need: `${base} is behind ${source}, and config §3 batch-base-push is "ask", so no pass merges ${source} into it: approve it once for this batch${starts ? `.${starts}` : ''}`,
       actions: [['approve', `it is only code: the next pass merges ${source} into ${base} and pushes it, and every later sync in this batch runs without asking`], ['not-now']] };
   }
-  if (heldDraft(t)) return { ...DR.heldItem(t,r.slug.replace('__', '/')), note: doneNote(t) };
+  if (heldDraft(t) && prWhy(r, t)?.code !== 'conflict') return { ...DR.heldItem(t,r.slug.replace('__', '/')), note: doneNote(t) };
   // An unmerged PR: only the person's step on GitHub moves it. A draft whose review left gaps also
   // takes their call on them, which a worker on the PR carries out.
   if (x.pr) {

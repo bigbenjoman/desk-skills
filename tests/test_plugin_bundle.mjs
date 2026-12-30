@@ -3,8 +3,8 @@
 // covers: desk/bin/plugin-build.mjs desk/bin/import-closure.mjs skills/desk-review/** agents/**
 // issue-1561. plugin-build.mjs writes a marketplace holding the `desk` plugin: the desk-review skill,
 // the agents it names, and the import closure of the desk scripts it calls, copied (Claude Code
-// refuses a symlink out of a plugin). Builds into scratch directories, runs the bundled desk-env and
-// verdict.mjs under an empty HOME, and builds a fixture repo whose script imports a missing file.
+// refuses a symlink out of a plugin). Builds into scratch directories, runs the bundled desk-env,
+// desk-codex and verdict.mjs under an empty HOME, and builds a fixture repo whose script imports a missing file.
 import { readFileSync, readdirSync, statSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -93,6 +93,14 @@ t('AC1 and an entry that is not there', scriptClosure(fx, ['desk/bin/nope.mjs'])
 put('desk/bin/c.mjs', "// import { gone } from './gone.mjs';\nconst s = \"import './gone.mjs'\";\n");
 t('AC1 an import in a comment or a string is not followed', scriptClosure(fx, ['desk/bin/review-post.mjs']).missing, []);
 
+// The JSON files beside a bundled script ship when it names them in its code.
+put('desk/bin/c.mjs', "// 'comment.json'\nconst a = new URL('./url.json', import.meta.url), b = join(HERE, 'joined.json'), c = join(STATE, 'state.json');\n");
+for (const f of ['url', 'joined', 'comment', 'unnamed']) put(`desk/bin/${f}.json`, '{}\n');
+put('desk/bin/pass/b.mjs', "const d = './deep.json';\n"); put('desk/bin/pass/deep.json', '{}\n'); put('desk/bin/deep.json', '{}\n');
+t('DS-2121 a JSON file beside a script that names it ships; one named in a comment, unnamed or not there does not',
+  [bundle(fx).manifest.scripts.filter((f) => f.endsWith('.json')), scriptClosure(fx, ['desk/bin/review-post.mjs']).missing],
+  [['./desk/bin/joined.json', './desk/bin/pass/deep.json', './desk/bin/url.json'], []]);
+
 // The build replaces an earlier build and refuses a directory that is not one.
 const again = spawnSync(process.execPath, [join(root, 'desk/bin/plugin-build.mjs'), out], { encoding: 'utf8' });
 t('a second build over the first replaces it', again.status, 0);
@@ -132,6 +140,9 @@ t('AC2 the bundled desk-env finds the repo with no config', [where.status, where
 const bar = run(join(dir, 'bin/desk-env'), ['get', 'review-bar'], { DESK_CONFIG_FILE: join(s, 'rows.json') });
 const checks = run(join(dir, 'bin/desk-env'), ['list', 'required-checks'], { DESK_CONFIG_FILE: join(s, 'rows.json') });
 t('AC2 and answers the review rows from DESK_CONFIG_FILE', [bar.status, bar.stdout.trim(), checks.stdout.trim()], [0, 'default', 'Tests']);
+const codex = run(join(dir, 'bin/desk-codex'), ['probe'], { DESK_CONFIG_FILE: join(s, 'rows.json') });
+t('DS-2121 the bundled desk-codex loads and answers that the codex lever is off', [codex.status, codex.stderr.trim()],
+  [3, 'desk-codex: the codex lever is off (config §3b Phase 0 levers): run codex as the review skill says for the lever off']);
 const sha = '0123456789abcdef0123456789abcdef01234567';
 writeFileSync(join(s, 'results.json'), JSON.stringify({ sha, round: 1, gaps: 0, skipped_files: 0,
   seats: [{ role: 'correctness', vendor: 'claude', status: 'ran' }, { role: 'codex', vendor: 'codex', status: 'ran' }], findings: [] }));
