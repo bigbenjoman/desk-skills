@@ -1227,24 +1227,30 @@ echo 'gh: Not Found (HTTP 404)' > "$T/runners.refused"
 waits_for 'VERA walks the preview' "$WF_SHA" 180; fresh
 oldest=$(jq -r '.jobs[0].created_at[0:16] | sub("T"; " ")' "$T/actions.jobs.json")Z
 check "DS-2117 AC1 AC4 a 404 runner list and a job queued 3 hours fail the check, naming the label, the count and the oldest time" '[ "$(runner_ok)" = false ] && grep -qF "has waited 180 min for a self-hosted runner labelled self-hosted, vera, and none has taken it: 1 job(s) queued for that runner, the oldest since $oldest" <<< "$(why)" && grep -qF "HTTP 404" <<< "$(why)"'
-check "DS-2117 AC1 it is the repo'\''s runner item, and pauses no merge where no required check needs that runner" '[[ "$keys" =~ :runner ]] && ! grep -q "paused" <<< "$out" && grep -qF "bring the runner labelled self-hosted, vera back online" <<< "$out" && [ "$(jq -c "[.ok, .pauses, .offline[0].labels, .offline[0].required]" "$T/state/runner.json")" = "[false,false,\"self-hosted, vera\",false]" ]'
+check "DS-2117 AC1 it is the repo'\''s runner item, and pauses no merge where no required check needs that runner" '[[ "$keys" =~ :runner-waiting ]] && ! grep -q "paused" <<< "$out" && grep -qF "bring the runner labelled self-hosted, vera back online" <<< "$out" && [ "$(jq -c "[.ok, .pauses, .offline[0].labels, .offline[0].required]" "$T/state/runner.json")" = "[false,false,\"self-hosted, vera\",false]" ]'
 waits_for 'VERA walks the preview' "$WF_SHA" 20; ha
 check "DS-2117 AC3 with no job queued past the threshold the check is unknown again and raises nothing" '[ "$(runner_ok)" = null ] && [ "$(runner_rec)" = null ] && ! [[ "$keys" =~ :runner ]] && [ "$(jq -r ".offline // \"gone\"" "$T/state/runner.json")" = gone ]'
 export DESK_RUNNER_UNLISTED_WAIT_MS=$((10 * 60000)); fresh; unset DESK_RUNNER_UNLISTED_WAIT_MS
 check "DS-2117 AC1 the threshold can be set" '[ "$(runner_ok)" = false ]'
+# A job a required check needs joins an older one on the same runner that none does.
+waits_for 'VERA walks the preview' "$WF_SHA" 180; fresh
+oldest=$(jq -r '.jobs[0].created_at[0:16] | sub("T"; " ")' "$T/actions.jobs.json")Z
+jq -c --arg t "$(ago 40)" '.jobs += [.jobs[0] + {name: "build", created_at: $t}]' "$T/actions.jobs.json" > "$T/jobs.both" && mv "$T/jobs.both" "$T/actions.jobs.json"; ha
+check "DS-2117 AC1 the count and the oldest time take in the jobs no required check needs" '[ "$(runner_ok)" = false ] && grep -qF "2 job(s) queued for that runner, the oldest since $oldest" <<< "$(why)"'
+check "DS-2117 a pause that starts after the runner was told offline is a push of its own" '[[ "$keys" =~ :runner ]] && ! [[ "$keys" =~ :runner-waiting ]] && grep -qF "merges in this repo are paused" <<< "$out"'
 waits_for build "$WF_SHA" 180; fresh
 check "DS-2117 a runner a required check needs pauses the repo'\''s merges" '[ "$(runner_ok)" = false ] && [ "$(jq -c "[.ok, .pauses]" "$T/state/runner.json")" = "[false,null]" ] && grep -qF "merges in this repo are paused" <<< "$out"'
 waits_for build "$WF_SHA" 20; ha
-check "DS-2117 that pause stands while a job still waits on the runner" '[ "$(runner_rec)" = false ] && [ "$(runner_ok)" = false ]'
-rm -f "$T/actions.jobs.json"; waits_for 'none' "$WF_SHA" 20; echo '{"jobs":[]}' > "$T/actions.jobs.json"; ha
-check "DS-2117 and lifts once none does" '[ "$(runner_rec)" = true ] && ! [[ "$keys" =~ :runner ]]'
+check "DS-2117 AC3 that pause lifts too once no job is queued past the threshold" '[ "$(runner_rec)" = null ] && [ "$(runner_ok)" = null ] && ! [[ "$keys" =~ :runner ]]'
 # A runner on another run's job of that workflow is up: the job queued behind it waits its turn.
 waits_for 'VERA walks the preview' "$WF_SHA" 180
 jq -c '.workflow_runs[0].id = 78' "$T/actions.queued.json" > "$T/actions.inprogress.json"
 printf '{"jobs":[{"name":"VERA walks the preview","status":"in_progress","runner_name":"vera-1","labels":["self-hosted","vera"],"created_at":"%s"}]}\n' "$(ago 190)" > "$T/actions.jobs.other.json"
 fresh
 check "DS-2117 a job queued behind one its runner is on is not an offline runner" '[ "$(runner_ok)" = null ] && ! [[ "$keys" =~ :runner ]]'
-# The same with six older queued runs, which take every job read: the run in progress is read as well.
+# The same with eight queued runs, which are read first and take every job read, and the run in progress
+# another workflow's: it is read as well.
+jq -c '.workflow_runs[0].path = ".github/workflows/nightly.yml"' "$T/actions.inprogress.json" > "$T/nightly" && mv "$T/nightly" "$T/actions.inprogress.json"
 jq -c '.workflow_runs = [range(70; 78) as $i | .workflow_runs[0] + {id: $i}]' "$T/actions.queued.json" > "$T/queued.many" && mv "$T/queued.many" "$T/actions.queued.json"
 cp "$T/actions.jobs.json" "$T/jobs.waiting"; mv "$T/actions.jobs.other.json" "$T/jobs.on"
 cat > "$T/stub/gh.per-run" <<EOF
@@ -1254,8 +1260,11 @@ exec "$T/stub/gh.contents" "\$@"
 EOF
 chmod +x "$T/stub/gh.per-run"; mv "$T/stub/gh" "$T/stub/gh.contents"; mv "$T/stub/gh.per-run" "$T/stub/gh"
 fresh
-check "DS-2117 a run in progress past the cut still shows its runner is up" '[ "$(runner_ok)" = null ] && ! [[ "$keys" =~ :runner ]]'
-rm -f "$T/actions.inprogress.json"; fresh
+check "DS-2117 another workflow'\''s run in progress past the cut still shows its runner is up" '[ "$(runner_ok)" = null ] && ! [[ "$keys" =~ :runner ]]'
+mv "$T/actions.inprogress.json" "$T/nightly"; jq -c '.jobs[0].name = "build"' "$T/jobs.waiting" > "$T/actions.jobs.json"; fresh
+paused=$(runner_rec); mv "$T/nightly" "$T/actions.inprogress.json"; ha
+check "DS-2117 a read cut short lifts the pause once the held runner is seen at work" '[ "$paused" = false ] && [ "$(runner_rec)" = null ] && [ "$(runner_ok)" = null ] && ! [[ "$keys" =~ :runner ]]'
+cp "$T/jobs.waiting" "$T/actions.jobs.json"; rm -f "$T/actions.inprogress.json"; fresh
 check "DS-2117 AC1 a read cut short still fails, saying how many runs it left unread" '[ "$(runner_ok)" = false ] && grep -qF "5 job(s) queued for that runner" <<< "$(why)" && grep -qF "3 more waiting run(s) had their jobs left unread" <<< "$(why)"'
 mv "$T/stub/gh.contents" "$T/stub/gh"
 waits_for 'VERA walks the preview' "$WF_SHA" 180
