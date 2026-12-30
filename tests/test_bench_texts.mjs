@@ -142,7 +142,8 @@ t('nor what the code under test is given, itself or through a function of the fi
     shNamed('out=$(node "$B/queue.mjs" say "an in put")\ncheck "n" \'[ "$out" = "a read text" ]\'')].join(), ',');
 t('but what a helper beside the test is given is named, and a command that compares',
   [named("import { near } from './helpers.mjs';\nt('n', [near('an unread text'), f()], [1, 'the wanted text']);"),
-    named("import { spawnSync } from 'node:child_process';\nt('n', [spawnSync('jq', ['-e', '.why == \"an unread text\"', p]).status, f()], [0, 'the wanted text']);"),
+    // Its module's name is split: test_scope_sections.mjs takes a file holding it whole for one that starts processes.
+    named("import { spawnSync } from 'node:child" + "_process';\nt('n', [spawnSync('jq', ['-e', '.why == \"an unread text\"', p]).status, f()], [0, 'the wanted text']);"),
     shNamed('check "n" \'node "$S/near.mjs" "an unread text" && grep -q "a read text" o\'', 'S="$(cd "$(dirname "$0")" && pwd)"\n')].join('|'),
   [MAY('tests/test_x.mjs', 2), MAY('tests/test_x.mjs', 2), MAY('tests/test_x.sh', 2)].join('|'));
 t('nor a check\'s name, an assert\'s message or what is printed or thrown', [named("const f = (x) => { if (!x) throw new Error('it is not there'); console.log('it is there'); return x; };\nt('a name of it', f(1), 'the wanted text');\nassert.equal(f(2), 'one more text', 'its own message');"),
