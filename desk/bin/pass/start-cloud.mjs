@@ -294,7 +294,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
     // A cloud session pushes and opens its PR with no way to park, so one whose ticket another author's open
     // PR names goes to a worker here, whose briefing parks it, and one that could not be searched waits.
     const competing = ctx.competingFor(t);
-    if (competing.failed != null) { sayWait('step', `${t.key}: the open PRs naming it could not be searched (${competing.failed}), which is not proof there is none; the handoff waits for the next pass`); return; }
+    if (competing.failed != null) { sayWait('rerun', `${t.key}: the open PRs naming it could not be searched (${competing.failed}), which is not proof there is none; the handoff waits for the next pass`); return; }
     if (competing.theirs.length) {
       const why = `${prWords(competing.theirs)} already ${competing.theirs.length > 1 ? 'name' : 'names'} it`;
       if (DRY) { handedBack(ctx, t.key, why); report.advanced.push(`${t.key} (dry run: not started in the cloud: ${why})`); return; }

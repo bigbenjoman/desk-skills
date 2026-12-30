@@ -286,7 +286,7 @@ const pinnedHere = (key, why) => ['set', key, 'location=local', `start_place=${j
   const theirs = handed({ theirs: [{ number: 51, author: 'grace', head: 'x' }], own: [] });
   t('DS-2124 AC3 a handoff another author\'s PR names is pinned here, naming that PR', at(theirs.rec.q), j([pinnedHere('K-14', 'PR #51 by grace already names it')]));
   const failed = handed({ failed: 'HTTP 502' });
-  t('DS-2124 AC6 one whose search failed waits, its row untouched', j([failed.rec.q, failed.rec.waits.map(([, l]) => l.includes('(HTTP 502), which is not proof there is none'))]), j([[], [true]]));
+  t('DS-2124 AC6 one whose search failed waits for the next pass, not the person, its row untouched', j([failed.rec.q, failed.rec.waits.map(([cause, l]) => [cause, l.includes('(HTTP 502), which is not proof there is none')])]), j([[], [['rerun', true]]]));
   t('DS-2124 and neither starts or parks', `${calls().length} ${theirs.rec.running.length + failed.rec.running.length} ${theirs.ctx.report.parked.length + failed.ctx.report.parked.length}`, '0 0 0');
 }
 // A blocked handoff is not launched, requeued as fresh, or counted as an environment outage.
