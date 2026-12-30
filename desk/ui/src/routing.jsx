@@ -161,6 +161,9 @@ function policyText(read, on) {
   return read.body.state === 'current' && read.body.rev ? `Policy ${short(read.body.rev)} · shadow ${on ? 'only' : 'router off'}` : 'No shadow policy set';
 }
 
+// How far a live trial of the router has got, on review repairs alone.
+const trialText = ({ state, finished, needed, spent_usd: spent, limit_usd: limit }) => `Router trial ${state} · ${finished} of ${plural(needed, 'pair')} finished · $${spent.toFixed(2)} spent${limit == null ? '' : ` of $${limit.toFixed(2)}`}`;
+
 export function Routing({ snapshot, page: { policy, shadow, stages, urls }, now, go }) {
   const subs = snapshot.subscriptions;
   if (!subs) return <Placeholder text="Loading the last pass…" bars={[86, 72, 90, 78]} />;
@@ -174,6 +177,7 @@ export function Routing({ snapshot, page: { policy, shadow, stages, urls }, now,
       <Standing s={standing(snapshot, now)} />
       {pools.length > 0 && <ul aria-label="Subscriptions" className="m-0 mb-6 grid list-none items-start grid-cols-[repeat(auto-fit,minmax(250px,1fr))] gap-3.5 p-0">{pools.map((p) => <Pool key={p.id} p={p} />)}</ul>}
       <div className="mb-3 flex flex-wrap items-baseline gap-x-2.5 gap-y-1"><h2 className={H2}>Task decisions</h2><span data-policy="" className="text-[13px] text-muted-fg">{policyText(policy, on)} · paid overflow off</span></div>
+      {policy?.body?.trial && <p data-trial="" className="mt-0 mb-3 text-[13px] text-muted-fg">{trialText(policy.body.trial)}</p>}
       <Silent repos={(stages?.body ?? shadow?.body)?.silent} />
       <Decisions tickets={tickets} graph={graphText(snapshot)} picked={picked} on={on} />
       <p className="mt-3 mb-0 text-xs leading-[17px] text-muted-fg">A recommendation that names a ticket is the shadow router’s own; the others are the policy’s proposed rules. None of them starts a worker.</p>

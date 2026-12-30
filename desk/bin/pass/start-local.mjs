@@ -90,6 +90,7 @@ import { writerHeld, writerRecord } from '../worker-stop.mjs';
 import { resumeGate, sayResumeWait } from './credit-waits.mjs';
 import { independentWait, withAnswers } from './independent-run.mjs';
 import { heldStart } from './route-holds-run.mjs';
+import { trialResumed } from './router-trial-run.mjs';
 import {
   BUDGET_RESUME_USD,
   fromCloudPr,
@@ -248,7 +249,7 @@ export async function resumeKilled(ctx, t) {
   // A Stage 7 session on the text-model lever's model keeps its effort, which its start alone was given.
   const drawn = !go && !t.model_fallback && !(t.fix && !t.fix.finished) && parseInt(t.stage, 10) >= 7 ? textModel(t, model)?.env : null;
   const textEffort = drawn?.AUTOPILOT_EFFORT && drawn.AUTOPILOT_MODEL === model ? { AUTOPILOT_EFFORT: drawn.AUTOPILOT_EFFORT } : {};
-  const workerEnv = { AUTOPILOT_BRANCH: t.branch ?? '', AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: model, ...textEffort, ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}),
+  const workerEnv = { AUTOPILOT_BRANCH: t.branch ?? '', AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: model, ...textEffort, ...trialResumed(ctx, t), ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}),
     ...(t.model_fallback ? { AUTOPILOT_MODEL_FALLBACK: t.model_fallback } : {}),
     ...(t.finder_fallback ? { AUTOPILOT_FINDER_FALLBACK: t.finder_fallback } : {}), ...loginVars(ctx, loginDir), ...handoffPctEnv(t) };
   const pre = await preflight(ctx,t.key, t.worktree, workerEnv);

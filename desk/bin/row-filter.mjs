@@ -7,12 +7,11 @@
 // `[ref]`, any other form, a filter matching no package, and one whose meaning differs by version.
 import { readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { COMPOUND, PMS, globRe, past, words } from './run-bounds.mjs';
+import { COMPOUND, PMS, PM_VALUE, globRe, past, words } from './run-bounds.mjs';
 import { holderOf, segment } from './test-scope.mjs';
 
 // A command naming one of the tools and a filter, in a form rowFilters does not follow.
 const MENTIONS = /\b(?:turbo|bunx?|pnpm)\b.*\s['"]?(?:--filter|-F)/;
-const TAKES_VALUE = /^(?:--filter(?:-prod)?|-F|-C|--dir|--cwd)$/;
 const PM_WORDS = new Set(['run', 'recursive', 'exec', 'x', 'dlx']);
 const unquote = (w) => w.replace(/^((?:--filter|-F)=)?(['"])(.*)\2$/, '$1$3');
 
@@ -54,7 +53,7 @@ export function rowFilters(cmd, scripts = {}, depth = 0) {
   if (pm === 'turbo') return filtersIn('turbo', w.slice(1));
   if (!PMS.has(pm)) return lost([wrapped(w), ...byName(w, scripts), ...cmd.split(/['"]/).slice(1)]);
   let i = 1;
-  while (i < w.length && (w[i].startsWith('-') || PM_WORDS.has(w[i]))) i += TAKES_VALUE.test(w[i]) ? 2 : 1;
+  while (i < w.length && (w[i].startsWith('-') || PM_WORDS.has(w[i]))) i += PM_VALUE.has(w[i]) ? 2 : 1;
   const flags = w.slice(1, i);
   const own = pm === 'pnpm' || pm === 'bun' ? filtersIn(pm, flags) : null;
   if (own) return own;

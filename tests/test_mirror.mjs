@@ -43,7 +43,7 @@ const node = (n, { running = false, threads = 0, head = `sha${n}`, check = 'SUCC
     nodes: Array.from({ length: Math.min(threads, 20) }, (_, i) => threadNode(n, i, i % 2 === 0)) },
   commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { state: running ? 'PENDING' : check,
     contexts: contexts
-      ? { totalCount: contexts, pageInfo: { hasNextPage: contexts > 50, endCursor: contexts > 50 ? `k${n}` : null }, nodes: Array.from({ length: Math.min(contexts, 50) }, (_, i) => ctxNode(i, check)) }
+      ? { totalCount: contexts, pageInfo: { hasNextPage: contexts > 100, endCursor: contexts > 100 ? `k${n}` : null }, nodes: Array.from({ length: Math.min(contexts, 100) }, (_, i) => ctxNode(i, check)) }
       : { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ __typename: 'CheckRun', name: 'tests', status: running ? 'IN_PROGRESS' : 'COMPLETED', conclusion: running ? null : check }] } } } }] },
 });
 // A PR node as the light snapshot asks for it: its own fields and its head's check rollup state.
@@ -84,7 +84,7 @@ function github(prs, { threadsFail = false, closed = [], refused = () => false, 
     const named = [...query.matchAll(/pr\d+: pullRequest\(number: (\d+)\)/g)].map((m) => Number(m[1]));
     if (named.length) {
       // A recheck's two reads of the stored PRs, 'merge' and 'checks', ask for no review threads.
-      w.calls.push({ kind: query.includes('reviewThreads') ? 'prs' : query.includes('contexts(') ? 'checks' : 'merge', numbers: named });
+      w.calls.push({ kind: query.includes('reviewThreads') ? 'prs' : query.includes('totalCount') ? 'checks' : 'merge', numbers: named });
       const repository = {}, errors = [];
       for (const n of named) {
         repository[`pr${n}`] = [...w.prs, ...w.closed].find((x) => x.number === n) ?? null;
@@ -100,7 +100,7 @@ function github(prs, { threadsFail = false, closed = [], refused = () => false, 
       if (w.contextsFail) return answer(502, 'graphql', { message: 'Bad gateway' });
       const p = w.prs.find((x) => x.number === n);
       const total = p.commits.nodes[0].commit.statusCheckRollup.contexts.totalCount;
-      const from = after === `k${n}` ? 50 : Number(after.split(':')[1]);
+      const from = after === `k${n}` ? 100 : Number(after.split(':')[1]);
       const to = Math.min(total, from + 100);
       const oid = w.contextsHead?.(n) ?? p.headRefOid;
       return answer(200, 'graphql', { data: { rateLimit: { cost: 1 }, repository: { pullRequest: { commits: { nodes: [{ commit: { oid, statusCheckRollup: { contexts: {
@@ -226,35 +226,35 @@ const cycleAt = (root, w, min, started = T0) => M.cycle({ repos: [REPO], root, n
   t('AC10 and says so', logs.some((l) => /acme\/widgets#1: the rest of its review threads could not be read/.test(l)), true);
 }
 
-// ---- DS-1250 AC1: more than 50 check contexts ----------------------------------------------------------
+// ---- DS-1250 AC1: more than 100 check contexts ---------------------------------------------------------
 // pr-watch waits on the mirror only while a PR's checks are complete, so the mirror pages through the
 // rest of a PR's check contexts as it does its review threads.
 {
   const root = join(T, 'ds1250-contexts');
-  const w = github([node(1, { contexts: 180 }), node(2, { contexts: 30 })]);
+  const w = github([node(1, { contexts: 230 }), node(2, { contexts: 30 })]);
   cycleAt(root, w, 0);
   const prs = S.readPrs('acme__widgets', root).prs;
   const checks = (n) => { const c = prs[n].value.checks; return { complete: c.complete, count: c.contexts.length, last: c.contexts.at(-1)?.name }; };
-  t('DS-1250 AC1 the rest of a PR\'s check contexts are read in the same cycle, 100 to a page', w.calls.filter((c) => c.kind === 'contexts'), [{ kind: 'contexts', n: 1, after: 'k1' }, { kind: 'contexts', n: 1, after: 'k1:150' }]);
-  t('DS-1250 AC1 so its checks are stored whole and complete', checks('1'), { complete: true, count: 180, last: 'c179' });
-  t('DS-1250 AC1 a PR within 50 check contexts needs no second read', checks('2'), { complete: true, count: 30, last: 'c29' });
-  t('DS-1250 AC1 the snapshot query asks for the cursor to page from', M.snapshotQuery('acme', 'widgets').includes('contexts(first: 50) { totalCount pageInfo { hasNextPage endCursor }'), true);
+  t('DS-1250 AC1 the rest of a PR\'s check contexts are read in the same cycle, 100 to a page', w.calls.filter((c) => c.kind === 'contexts'), [{ kind: 'contexts', n: 1, after: 'k1' }, { kind: 'contexts', n: 1, after: 'k1:200' }]);
+  t('DS-1250 AC1 so its checks are stored whole and complete', checks('1'), { complete: true, count: 230, last: 'c229' });
+  t('DS-1250 AC1 a PR within 100 check contexts needs no second read', checks('2'), { complete: true, count: 30, last: 'c29' });
+  t('DS-1250 AC1 the snapshot query asks for the cursor to page from', M.snapshotQuery('acme', 'widgets').includes('contexts(first: 100) { totalCount pageInfo { hasNextPage endCursor }'), true);
 
-  const failed = github([node(1, { contexts: 80 })]);
+  const failed = github([node(1, { contexts: 130 })]);
   failed.contextsFail = true;
   logs = [];
   cycleAt(join(T, 'ds1250-contexts-fail'), failed, 0);
   const f = S.readPrs('acme__widgets', join(T, 'ds1250-contexts-fail')).prs['1'].value.checks;
   t('DS-1250 AC1 checks whose rest could not be read stay marked incomplete, and say so',
-    [f.complete, f.contexts.length, logs.some((l) => /acme\/widgets#1: the rest of its check contexts could not be read/.test(l))], [false, 50, true]);
+    [f.complete, f.contexts.length, logs.some((l) => /acme\/widgets#1: the rest of its check contexts could not be read/.test(l))], [false, 100, true]);
 
-  const moved = github([node(1, { contexts: 80 })]);
+  const moved = github([node(1, { contexts: 130 })]);
   moved.contextsHead = () => 'newer';
   logs = [];
   cycleAt(join(T, 'ds1250-contexts-moved'), moved, 0);
   const m = S.readPrs('acme__widgets', join(T, 'ds1250-contexts-moved')).prs['1'].value.checks;
   t('DS-1250 AC1 a head that moved between the reads is not stitched onto the first page',
-    [m.complete, m.contexts.length, logs.some((l) => /its head moved while the rest of its check contexts were read/.test(l))], [false, 50, true]);
+    [m.complete, m.contexts.length, logs.some((l) => /its head moved while the rest of its check contexts were read/.test(l))], [false, 100, true]);
 }
 
 // ---- DS-1391: the stored PR carries what the gate, the merge driver and the pass read ---------------------
@@ -1304,7 +1304,7 @@ const fullReads = (w) => w.calls.filter((c) => c.kind === 'prs').flatMap((c) => 
 {
   const root = join(T, 'ds2072-poll-budget');
   const w = github([{ ...node(1), mergeStateStatus: 'BLOCKED' }, node(2)]);
-  const cycle = (m) => M.cycle({ repos: [REPO], root, now: at(m), run: w.run, log, rand: () => 0.5, startedAt: iso(T0), repoPoints: 4 });
+  const cycle = (m) => M.cycle({ repos: [REPO], root, now: at(m), run: w.run, log, rand: () => 0.5, startedAt: iso(T0), repoPoints: 5 });
   cycle(0);
   cycle(1);
   w.calls.length = 0;

@@ -214,6 +214,15 @@ const spawnCtx = (state, extra = {}) => {
   t('AC3 the report line is the merge-base\'s', j(ctx.report.spawned),
     j(['DS-5 resumed after it was killed (1 of 2) — reboot or crash; session sid-old port=3238; preflight $0.01, 1 turn(s)']));
   t('AC3 it counts as running', ctx.runningKeys.has('DS-5'), true);
+
+  // A router trial control's session, whose ledger names the effort it started at.
+  const out = join(T, 'pilot');
+  mkdirSync(join(out, 'paid'), { recursive: true });
+  writeFileSync(join(out, 'paid', 'ledger.jsonl'), `${j({ kind: 'control', ticket: 'DS-5', session: 'sid-old', effort: 'xhigh' })}\n`);
+  rec.spawns.length = 0;
+  for (const session_id of ['sid-old', 'sid-other']) await resumeKilled({ ...ctx, pilotOut: out }, { ...tk, session_id }); // eslint-disable-line no-await-in-loop
+  t('a router trial control resumes at the effort it started at, and no other session does', j(rec.spawns.map(({ env }) => [env.AUTOPILOT_ROUTER_TRIAL ?? null, env.AUTOPILOT_EFFORT ?? null])),
+    j([['control', 'xhigh'], ['control', 'xhigh'], [null, null], [null, null]]));
 }
 
 // DS-2104: an approved lane C ticket's worker carries its own cap at every start here, and a debugging
