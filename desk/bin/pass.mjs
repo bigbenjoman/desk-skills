@@ -8570,9 +8570,7 @@ PASS_CLOCK.mark('follow steps'); // --------------------------------------------
 // desk's logs or desk's state go to a follow-step checker (follow-steps.mjs), and what it found is
 // recorded on the ticket (follow_checks), for its PR. A step it passed is settled as needs-you's done
 // settles one, in the same write, and the PR is told under §3 pr-self-review-comment; one it failed
-// stays, waiting on a ticket that fixes it (pass/follow-fixes.mjs), or with none, or failed again after
-// it, listed by needs-you with what it found; one still pending is checked again later; one it
-// could not read the evidence of (unchecked) is run again on the next pass, once, and only a second
+// waits on a ticket that fixes it (pass/follow-fixes.mjs), or needs-you lists it; one still pending is checked again later; one it could not read the evidence of (unchecked) is run again on the next pass, once, and only a second
 // unchecked (retried) reaches needs-you, as does one whose checker gave no verdict. A step naming a desk
 // report has it run first, on its own, and its checker started on what it printed. A run is still the
 // same run only while its process carries the run's id. The checker reads this repo's state and queue directories, never another repo's, and
