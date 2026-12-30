@@ -50,6 +50,7 @@ import {
 import {
   APP_CHECK,
   FOLLOW_WAIT_MS,
+  fixOf,
   followHold,
   metAt,
 } from './follow-waits.mjs';
@@ -352,15 +353,18 @@ export function followFilesUnknown(s, { exists = existsSync } = {}) {
 export const followDue = (s, out, now = Date.now()) => !followDelayMs(s) || (Number.isFinite(out) && now >= followDueAt(s, out));
 // Whether a merged ticket among `tickets` has a delayed step that fell due after `since` and by `now`
 // (ms), none checked yet, or a step found broken, short of runs, timed on a busy computer or not yet shown by
-// its live read whose next check (retryOf) fell due then: an idle batch runs no pass, so this wakes it for one. `outOf(t)` is when its code went out (ms),
+// its live read whose next check (retryOf) fell due then, or one found failing whose refused ticket
+// (follow-waits.mjs fixOf) is due another try, FOLLOW_BROKEN_RETRY_MS after the last: an idle batch runs no
+// pass, so this wakes it for one. `outOf(t)` is when its code went out (ms),
 // as the pass and needs-you take it (needs-you.mjs outAt); unknown, it is not due.
 export const followDueSince = (tickets, since, outOf, now = Date.now()) => Object.values(tickets ?? {}).some((t) => {
   if (!followOnPending(t)) return false;
   const out = outOf(t);
   if (!Number.isFinite(out)) return false;
   return t.follow_on.some((s) => {
-    const c = checkOf(t, s);
-    const due = broken(c) || (waitsLong(c) && followRetrying(t, s, out, now)) ? Date.parse(c.at) + retryOf(c) : followDelayMs(s) && !c ? followDueAt(s, out) : NaN;
+    const c = checkOf(t, s), fix = c?.result === 'fail' ? fixOf(t, s) : null;
+    const due = broken(c) || (waitsLong(c) && followRetrying(t, s, out, now)) ? Date.parse(c.at) + retryOf(c)
+      : fix?.refused ? Date.parse(fix.at) + FOLLOW_BROKEN_RETRY_MS : followDelayMs(s) && !c ? followDueAt(s, out) : NaN;
     return due > since && due <= now;
   });
 });
@@ -723,31 +727,37 @@ export const followNews = (t, found) => found.filter((c) => {
   return c.result !== 'pending' && !(broken(c) && broken(was) && was.issue === c.issue) && !(unchecked(c) && !c.retried);
 });
 
-// followFound's records as the pass report says them.
-export function foundText(found) {
+// followFound's records as the pass report says them. `files` is whether the pass finds or files a ticket
+// for a failed step (pass/follow-fixes.mjs), so not every one is listed.
+export function foundText(found, { files = false } = {}) {
   const count = (k) => found.filter((c) => c.result === k).length;
   const brokenAt = found.filter(broken).map((c) => `${c.source}${c.issue ? ` (#${c.issue})` : ', no issue tracks it'}`);
   const twice = found.filter((c) => unchecked(c) && c.retried).length;
   const once = count('unchecked') - twice;
   const couldNot = [once && `${once} it could not check, run again on the next pass`, twice && `${twice} it could not check a second time, listed in needs-you`].filter(Boolean).join(', ');
   const live = found.filter(needsLive).map((c) => c.touches);
-  return `passed ${count('pass')} and failed ${count('fail')}${count('fail') ? ', each listed in needs-you' : ''}${couldNot ? `, ${couldNot}` : ''}${live.length ? `, and changed nothing for ${live.length} it could check only by touching live work (${live.join('; ')}), listed in needs-you` : ''}${count('pending') ? `, and found ${count('pending')} still pending, checked again later` : ''}${brokenAt.length ? `, and found the evidence source of ${brokenAt.length} broken, ran but produced nothing to judge: ${brokenAt.join('; ')}; listed in needs-you and checked again later` : ''}`;
+  return `passed ${count('pass')} and failed ${count('fail')}${count('fail') ? `, each ${files ? 'waiting on a ticket that fixes it, or listed in needs-you' : 'listed in needs-you'}` : ''}${couldNot ? `, ${couldNot}` : ''}${live.length ? `, and changed nothing for ${live.length} it could check only by touching live work (${live.join('; ')}), listed in needs-you` : ''}${count('pending') ? `, and found ${count('pending')} still pending, checked again later` : ''}${brokenAt.length ? `, and found the evidence source of ${brokenAt.length} broken, ran but produced nothing to judge: ${brokenAt.join('; ')}; listed in needs-you and checked again later` : ''}`;
 }
 
 // The comment the pass posts on the merged PR: one line per step the checker passed or failed.
 // `left` is whether the ticket has any follow step still open once this run is recorded (one this run
 // or an earlier one failed or found broken, one still pending, or a person's); by default, whether any
-// posted one failed or broke. A step reading a LEDGER_REPORTS report, or the app's own Usage & costs
+// posted one failed or broke. `files` is foundText's. A step reading a LEDGER_REPORTS report, or the app's own Usage & costs
 // (APP_CHECK's --figures, which it prints with no flag too), says how it went and no more: what was found
 // in it is on the ticket's record, which needs-you lists. So does one judged on a live read (readLine), whose
 // record says only where that is.
 const ON_THIS_COMPUTER = 'in a report whose figures stay on this computer';
 const APP_FIGURES = new RegExp(`\\b${APP_CHECK}(?: --\\w+)* --figures\\b|\\b${APP_CHECK}(?! --)`);
 const staysHere = (step) => namesReport(step, LEDGER_REPORTS) || APP_FIGURES.test(reportOf({ step }) ?? '');
-const forPr = (c) => (staysHere(c.step)
+const readSaid = (c) => ({ ...c, found: `${c.result === 'fail' ? 'it does not hold, ' : ''}judged on live read ${c.read.name}, read ${c.read.at}`, evidence: 'what that read printed, which stays on this computer' });
+export const forPr = (c) => (c.read ? readSaid(c) : staysHere(c.step)
   ? { ...c, found: ON_THIS_COMPUTER, evidence: ON_THIS_COMPUTER, ...(c.tried ? { tried: ON_THIS_COMPUTER } : {}), ...(c.source ? { source: 'the report' } : {}) } : c);
-export function followComment(key, results, { left = results.some((c) => c.result === 'fail' || c.result === 'broken' || needsLive(c)) } = {}) {
-  const listed = results.some((c) => c.result === 'fail' || c.result === 'broken' || c.result === 'unchecked' || needsLive(c));
+export function followComment(key, results, { left = results.some((c) => c.result === 'fail' || c.result === 'broken' || needsLive(c)), files = false } = {}) {
+  const has = (...kinds) => results.some((c) => kinds.includes(c.result));
+  const listed = has('fail', 'broken', 'unchecked', 'live');
+  const ends = files && has('fail') ? `A failed step waits on a ticket that fixes it. One no ticket could be filed for, or that failed again after its fix, is listed in needs-you${has('broken', 'unchecked', 'live') ? ', as is each other step not passed' : ''}.`
+    : listed ? `Each ${has('unchecked', 'live') ? 'step not passed' : has('broken') ? 'failed or broken step' : 'failed step'} is listed in needs-you.`
+    : left ? 'Its other follow steps are still open: needs-you lists each one a person has to take.' : 'Nothing is left for a person.';
   return [
     results.some((c) => c.session) ? `A desk session took a step ${key} left for after this merge, working only on throwaway copies:`
       : `A desk follow-step checker ran ${results.length === 1 ? 'the step' : `the ${results.length} steps`} ${key} left for after this merge:`,
@@ -761,7 +771,7 @@ export function followComment(key, results, { left = results.some((c) => c.resul
       ? `- **evidence broken**: ${line(c.step)}. ${c.source} ran and produced nothing to judge: ${c.found}. Evidence: ${c.evidence}. ${c.issue ? `Tracked in #${c.issue}; ` : 'No open issue tracks it; '}checked again later`
       : `- ${c.result === 'pass' ? 'passed' : '**failed**'}: ${line(c.step)}. Found: ${c.found}. Evidence: ${c.evidence}`)),
     '',
-    listed ? `Each ${results.some((c) => c.result === 'unchecked' || needsLive(c)) ? 'step not passed' : results.some((c) => c.result === 'broken') ? 'failed or broken step' : 'failed step'} is listed in needs-you.` : left ? 'Its other follow steps are still open: needs-you lists each one a person has to take.' : 'Nothing is left for a person.',
+    ends,
     `(${key}/desk-autopilot follow-steps)`,
   ].join('\n');
 }
