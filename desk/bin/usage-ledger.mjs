@@ -286,9 +286,9 @@ export function launchOf(start, tries, startedAt) {
 // Whether a start on a ticket drawn on lever arms ran on them, or why not, for ticket `t` (its queue
 // entry) and its start record `rec`: { arms, applied, why }. A ticket with no arms is { arms: null,
 // applied: null, why: null }. A start not on the drawn arm: a model fallback (the drawn model could not
-// start), a Fable escalation (its own model and effort), or, on a ticket whose worker-model lever drew a
-// model, a Stage 7 start the text model ran (launched-model.mjs modelStep). A cloud session, the fourth,
-// gets no line here (the header).
+// start), a Fable escalation or a router trial's start (each its own model and effort), or, on a ticket whose
+// worker-model lever drew a model, a Stage 7 start the text model ran (launched-model.mjs modelStep). A cloud
+// session, the fifth, gets no line here (the header).
 export function armOf(t, rec, { startStage = null } = {}) {
   const arms = t?.levers?.arms && typeof t.levers.arms === 'object' && Object.keys(t.levers.arms).length ? { ...t.levers.arms } : null;
   if (!arms) return { arms: null, applied: null, why: null };
