@@ -443,6 +443,15 @@ q add T-82 Bug B; q set T-82 branch=fix/T-82 state=done result.pr=182
 confirmed 182
 out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-82 2>&1)
 check "DS-1129 a missing runner whose last good read is 31 minutes old no longer pauses merges" '[ "$(merged)" = 182 ] && ! echo "$out" | grep -q "merges paused"'
+# A missing runner no required check needs, as health records it where GitHub refuses the runner list.
+SHA84=e844444444444444444444444444444444444444
+jq --arg s "$SHA84" '. + { "184": { "head": "fix/T-84", "base": "main", "sha": $s, "state": "open", "draft": false, "files": ["src/d.ts"], "checks": [["test", "SUCCESS"]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+q add T-84 Bug D; q set T-84 branch=fix/T-84 state=done result.pr=184
+: > "$T/merges.log"; runner_rec false 2
+jq '.pauses = false' "$T/state/runner.json" > "$T/runner.tmp" && mv "$T/runner.tmp" "$T/state/runner.json"
+confirmed 184
+out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-84 2>&1)
+check "DS-2117 a failing runner check that pauses nothing leaves a green PR to merge" '[ "$(merged)" = 184 ] && ! echo "$out" | grep -q "merges paused"'
 rm -f "$T/state/runner.json"
 # A state folder override with a batches directory higher up its path: health.mjs writes runner.json in
 # that folder itself (repoStateOf strips only a trailing batches/<name>), and the driver reads it there.

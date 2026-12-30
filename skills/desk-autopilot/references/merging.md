@@ -501,7 +501,8 @@ forever) and **no preview build starts without its team's preview-build lease** 
   ticket's draft PR (`undraft.mjs`, whoever runs the pass, the supervisor included), with its checks
   green too (a red §4 State check other than `desk-review verdict` does not hold it: its reviewer
   reads only ready PRs, and the driver holds the ready PR until it is green), then runs `gh pr ready` and writes that `batch-notes.md` line itself. One whose checks
-  are still running, or whose mergeability GitHub has not worked out yet, waits for a later pass. A wedged
+  are still running, or not yet listed at a new head by a workflow that skips drafts (for up to 30
+  minutes, read live), or whose mergeability GitHub has not worked out yet, waits for a later pass. A wedged
   merge ref leaves a PR with no mergeability answer for good, so a draft or ready PR with none for 30 minutes
   (`DESK_UNKNOWN_SECS`) has its branch updated once with `gh pr update-branch` where §3
   `pr-update-branch` is `yes`, and with still no answer 30 minutes after that, or with no update
