@@ -443,8 +443,13 @@ import {
   followGit,
   saveFollowGit,
 } from './follow-git.mjs';
+import {
+  readFault,
+  readNote,
+} from './follow-reads.mjs';
 import { sessionsOn } from './follow-session.mjs';
 import {
+  DESKS,
   FOLLOW_BROKEN_RETRY_MS,
   broken,
   checkOf,
@@ -453,10 +458,10 @@ import {
   followDueAt,
   followKind,
   followRunning,
-  followWaited,
   followWho,
   needsLive,
   settled,
+  stepWaited,
 } from './follow-steps.mjs';
 import * as FW from './follow-waits.mjs';
 import {
@@ -492,6 +497,7 @@ import {
 import {
   MAX_BYTES,
   NAMED_MAX_BYTES,
+  readsRow,
   saveNamedFixtures,
 } from './live-read.mjs';
 import { claudeAccount } from './logins.mjs';
@@ -1675,7 +1681,8 @@ function planFirstItems(r) {
 // that row's value. A step that only reads CI, desk's logs or desk's state is a follow-step checker's
 // (follow-steps.mjs), which the pass starts: it is held off the list while one runs or is still to,
 // gone once one passed it, and listed with what it found once one failed it. So is one marked as needing a
-// desk session (follow-session.mjs), where one may run here. Every other step is the
+// desk session (follow-session.mjs), where one may run here, and one naming a live read config has for it
+// (follow-reads.mjs), listed too once 14 days have not shown what it waits for. Every other step is the
 // person's. Done records them settled (follow_on_done) and the item leaves the list.
 const FOLLOW = 'follow:';
 export { outAt };
@@ -1744,20 +1751,21 @@ function gateHeld(r, t, s, reads = null) {
   const at = entry ? Date.parse(git(['log', '-1', '--format=%cI', entry]) ?? '') : NaN;
   return { held: true, note: null, on: 'production', ...(Number.isFinite(at) ? { at } : {}) };
 }
-// Whether step `s` of ticket `t` in queue `q` of repo `slug` has its gate held, for the pass's follow-step
+// The gate of step `s` of ticket `t` in queue `q` of repo `slug`, for the pass's follow-step
 // checker (pass/follow-steps.mjs), which runs a step only once needs-you would list it.
-export const followGateHeld = (slug, q, t, s) => gateHeld({ slug, q }, t, s).held;
+export const followGate = (slug, q, t, s) => gateHeld({ slug, q }, t, s);
 // A ticket's steps split by their gates: `ready` listed now (each with its note, `checked` where it is a
 // checker's to run, and `failed`, the checker's record, where one failed it), `waiting` not yet, and `later`
 // ({ s, due, on }) one its delay (follow-steps.mjs followDelayMs) or condition (follow-waits.mjs) holds back. A step
 // a checker passed is none, nor a runnable one not yet passed or failed while its checker or its report runs
-// (followRunning) or, until it has waited too long for one (followWaited), is still to.
+// (followRunning) or, until it has waited too long for one (stepWaited), is still to.
 function followSplit(r, t, now = Date.now(), reads = null) {
   const ready = [], waiting = [], later = [];
   const labels = personStepLabels(r.slug);
   const out = timeOf(outAt(r.q, t)) ?? now;
   const running = followRunning(t, now);
   const sessions = t.follow_on.some((s) => s.session) && sessionsOn(repoPermission(r.slug, 'autopilot-workers'));
+  const row = readsRow(r.slug, t.follow_on);
   for (const s of t.follow_on) {
     // An upload step for a PR the ticket has since moved off never falls due (harvest.mjs staleUpload).
     if (staleUpload(s, t.result?.pr)) continue;
@@ -1766,15 +1774,16 @@ function followSplit(r, t, now = Date.now(), reads = null) {
     // A source found broken is listed at once, waiting on its fix, whether or not a checker runs it again.
     const found = settled(c) || broken(c), hold = found ? null : FW.followHold(t, s, out, now), due = followDue(s, out, now);
     if (!found && (!due || hold?.waiting)) { later.push({ s, due: due ? null : followDueAt(s, out), on: hold?.on }); continue; }
-    const kind = followKind(s, labels, { sessions });
-    const waited = followWaited(t, s, out, now, kind);
+    const kind = followKind(s, labels, { sessions, reads: row });
     const g = gateHeld(r, t, s, reads);
     if (!g.held) { waiting.push(s); continue; }
+    const waited = stepWaited(t, s, out, now, kind, g, r.live);
     // A step a checker ran stays its own, whatever the labels read now.
-    const checked = found || (!hold && ['runnable', 'session'].includes(kind));
+    const checked = found || (!hold && DESKS.includes(kind));
     const runnable = checked && !found;
     if (runnable && (running || !waited)) continue;
-    const note = [g.note, hold?.note, runnable && `no ${kind === 'session' ? 'desk session' : 'follow-step checker'} has passed or failed it yet`].filter(Boolean).join('; ') || null;
+    const open = kind === 'read' && c?.result === 'pending' ? readNote(c) : `no ${kind === 'session' ? 'desk session' : 'follow-step checker'} has passed or failed it yet`;
+    const note = [g.note, hold?.note, !found && readFault(s, row), runnable && open].filter(Boolean).join('; ') || null;
     ready.push({ s, note, on: g.on, at: g.at, checked, ...(found ? { failed: c } : {}) });
   }
   return { ready, waiting, later };

@@ -416,6 +416,9 @@ t('DS-280 AC8 the page\'s count line says so', page11.includes('; 2 merging PR(s
   t('issue-1687 AC3 followsOf gives each follow step from its check on, and the session claiming it',
     JSON.stringify(followsOf({ slug: 'acme__w', state: '/nonexistent', queue: '/nonexistent/q.json' }, { ok: true, entries: new Map() }, fake)),
     JSON.stringify([{ key: 'follow:W-8', ticket: 'W-8', text: 'Check: check the totals.', claim: 'sess-8' }]));
+  t('DS-2027 followsOf says whether the batch still runs passes, as needs-you\'s own list does', (() => {
+    let got; followsOf({ slug: 'acme__w', state: '/nonexistent', queue: '/nonexistent/q.json' }, { ok: true, entries: new Map() }, (r) => { got = r.live; return []; }); return String(got);
+  })(), 'false');
   t('issue-1687 AC3 followsOf lists none where the batch cannot be read', JSON.stringify(followsOf({ slug: 'acme__w', state: '/x', queue: '/x/q.json' }, { ok: true, entries: new Map() }, () => { throw new Error('x'); })), '[]');
 }
 // The check-in presents each fresh park it lists as an ask, in that park's own repo's ticket ledger,
