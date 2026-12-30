@@ -16,7 +16,8 @@
 // key or infrastructure work outside the repo, is left out, unless its description names a file in the
 // repo or its Repository field names this repo. So is one another repo's batch holds, and one whose
 // Repository field names only other repos, or none configured here. One the person dropped as already
-// covered and has not edited since (covered.mjs droppedWhy) is left out too. Jira is searched a priority tier at a time, and
+// covered and has not edited since (covered.mjs droppedWhy) is left out too, and one whose question the
+// person put off with not-now, until that ends (putOffAsks). Jira is searched a priority tier at a time, and
 // each ticket found is read from Jira and GitHub in priority order until CHECK_MAX are and one of them
 // can start; while none can, the look goes on to later tickets and tiers, up to READ_MAX read. One with
 // an open blocker, one whose admit refused it in the last day, and one an earlier look found triage's
@@ -82,6 +83,7 @@ import {
 } from './desk-q-eta.mjs';
 import { loginIn } from './gate.mjs';
 import { jiraSearch } from './jira-search.mjs';
+import { askPutOff, readRegister } from './not-now.mjs';
 import {
   PASS_LIMIT_ENV,
   softDeadline,
@@ -224,12 +226,15 @@ export function repoLeftOut(repository, place = () => null) {
 // `dropped(issue)` names is one the person dropped as already covered and has not edited since
 // (covered.mjs droppedWhy). `elsewhere(key)` says another repo's batch holds it, and `placed(issue)` that
 // its Repository field puts it outside this repo (repoLeftOut).
-export function leftOut(issue, { queued = new Set(), liveEpics = new Set(), answered = new Set(), dropped = () => null, elsewhere = () => null, placed = () => null } = {}, { own = false, repoWork = false } = {}) {
+// `putOff(key)` says a question about it is put off (putOffAsks).
+export function leftOut(issue, { queued = new Set(), liveEpics = new Set(), answered = new Set(), dropped = () => null, elsewhere = () => null, placed = () => null, putOff = () => null } = {}, { own = false, repoWork = false } = {}) {
   if (queued.has(issue?.key)) return 'in a batch already';
   const away = elsewhere(issue?.key) || dropped(issue) || placed(issue);
   if (away) return away;
   const out = answered.has(issue?.key) || repoWork ? null : outsideWork(issue);
   if (out) return out;
+  const off = putOff(issue?.key);
+  if (off) return off;
   if (!/^task$/i.test(issue?.fields?.issuetype?.name ?? '')) return null;
   const open = blockersFact(issue).filter((b) => b.category !== 'done').map((b) => b.key);
   if (open.length) return `blocked by ${open.join(', ')}`;
@@ -328,6 +333,7 @@ const authorOf = (p) => String(p?.author?.login ?? '').trim() || null;
 //   openPrs()                 -> [{number, title, headRefName, author: {login}}] open, or null when unread
 //   queued()                  -> Set of keys in a live batch;  liveEpics() -> Set of epic keys with a live feature batch
 //   dropped(issue)            -> why a searched issue is left out as dropped already covered, or null (optional)
+//   putOff(now)               -> Map of key to why it is left out while its question is put off, as putOffAsks (optional)
 //   unready()                 -> UNREADY_FILE's entries, and keepUnready(entries) writes them back (both optional)
 //   refusals(now)             -> what the last free-slot admits refused, as admitRefused gives it (optional)
 // `person` is §1 Jira account id (null: the signed-in Jira user), and `handle` §1 GitHub handle (null:
@@ -342,7 +348,8 @@ export function listCandidates({ project, priority, person = null, handle = null
   const pr = priorityOf(priority);
   const repoFields = reads.repositoryFields?.() ?? [];
   const fields = ['issuelinks', 'parent', 'created', 'updated', ...(pr.field === 'priority' ? [] : [pr.field]), ...repoFields];
-  const ctx = { queued: reads.queued(), liveEpics: reads.liveEpics(), answered: reads.answered?.() ?? new Set(), dropped: reads.dropped ?? (() => null), elsewhere: reads.elsewhere,
+  const offs = reads.putOff?.(now) ?? new Map();
+  const ctx = { putOff: (key) => offs.get(key) ?? null, queued: reads.queued(), liveEpics: reads.liveEpics(), answered: reads.answered?.() ?? new Set(), dropped: reads.dropped ?? (() => null), elsewhere: reads.elsewhere,
     placed: (issue) => repoLeftOut(repoFields.map((f) => asText(issue?.fields?.[f])).find(Boolean), reads.placement) };
   const left = [];
   // `more`: a match was not read, on a page past those searched or in a lower tier no search was needed for.
@@ -593,6 +600,7 @@ export function defaultReads({ repo, root, base, prs = null, dry = false }) {
     search,
     description,
     dropped: (issue) => { try { return droppedWhy(E.stateDir(), issue?.key, { labels: issue?.fields?.labels, updatedOf: () => issue?.fields?.updated ?? get(issue?.key).issue?.fields?.updated ?? null }); } catch { return null; } },
+    putOff: (now) => { try { return putOffAsks(E.stateDir(), now); } catch { return new Map(); } },
     unready: () => { try { return readUnready(E.stateDir()); } catch { return {}; } },
     keepUnready: (entries) => { if (!dry) { try { writeUnready(E.stateDir(), entries); } catch { /* no state folder */ } } },
     refusals: (now) => { try { return admitRefused(E.stateDir(), now); } catch { return {}; } },
@@ -839,6 +847,24 @@ const designAskKey = (a) => {
   return key && String(a.text ?? '').startsWith(`${key} (`) && a.text.includes(DESIGN_ASK) ? key : null;
 };
 const isWaitAsk = (a) => a?.settles === 'admit' && a.until?.length > 0 && String(a.text ?? '').startsWith(OWN_WAIT_PREFIX);
+// An ask to start a session where no supervisor runs (intake.mjs admit), which asks nothing about its tickets.
+const isStartAsk = (a) => String(a?.text ?? '').startsWith('start /desk-autopilot ');
+
+// The tickets whose admit was refused on a question the person put off with not-now, while the put-off
+// holds (not-now.mjs askPutOff): Map of key to why it is left out.
+export function putOffAsks(state, now = Date.now()) {
+  const repoState = E.repoStateOf(state);
+  const out = new Map();
+  const asks = readAsks(repoState).filter((a) => a?.settles === 'admit' && a.until?.length && !isWaitAsk(a) && !isStartAsk(a));
+  if (!asks.length) return out;
+  const reg = readRegister(repoState, { write: false, now });
+  if (!reg.ok) return out;
+  const held = asks.map((a) => ({ a, e: askPutOff(reg, a, now) })).filter(({ e }) => e)
+    .sort((x, y) => Date.parse(x.e.deadline) - Date.parse(y.e.deadline));
+  // Of several put off about one ticket, the last to end is named.
+  for (const { a, e } of held) for (const key of a.until) out.set(key, `put off until ${new Date(e.deadline).toISOString().split('T')[0]} by not-now on needs-you ask:${a.id}`);
+  return out;
+}
 
 // Whether candidate `c`'s design link is not to be asked for: the person closed the item that asked, by an
 // answer or a plain done, and the ticket is not edited since. `open` is the item while it is on the list, and

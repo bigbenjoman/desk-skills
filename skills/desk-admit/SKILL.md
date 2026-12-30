@@ -18,8 +18,7 @@ epic the script says to plan (step 1b). Never run `queue.mjs admit` yourself.
 
 ## Candidates, when no ticket was named
 
-When the user asks what to admit rather than naming tickets, list the candidates first; never pick
-from the tracker by hand:
+List the candidates first; never pick from the tracker by hand:
 
 ```bash
 node ~/.claude/desk/bin/candidates.mjs
@@ -31,7 +30,8 @@ not a child of an epic whose feature batch is running): first those assigned to 
 `your unstarted assigned tickets … ready to admit`, then the unassigned ones, each by §4 Priority, then
 Bugs before Tasks, then newest, clean unassigned ones first. Others' tickets are not listed. One whose summary or labels read as a
 decision or access, key or infra work outside the repo is left out naming the word, unless it names
-a repo file or its Repository field is this repo. One whose Repository field is not this repo is left out. One a merged PR or default-branch commit names
+a repo file or its Repository field is this repo. One whose Repository field is not this repo is left out, and one whose
+question the user put off, until that ends. One a merged PR or default-branch commit names
 shows `already on main (PR #n)`, not offered. One an open PR names is left out as
 `open PR #n by <author>` when someone but §1 GitHub handle opened it, and offered flagged
 `open PR #n` when the person did, with `node ~/.claude/desk/bin/queue.mjs adopt <KEY> <n> --filed`,

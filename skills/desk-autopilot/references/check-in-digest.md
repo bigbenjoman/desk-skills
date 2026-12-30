@@ -149,7 +149,7 @@ moves; a cancelled one pushes nothing. Each move goes in `maintenance.log` as a 
   no session on it and §4 Production owner names no one, one line asks who owns production there, and
   `answer <number> answer "<name>"` (or `"me"`) writes that row. Desk runs no production step from
   this list. The candidates a free slot refused on a question only the person settles are one line a
-  repo, which recommends desk's drafts. Dependabot PRs desk never merges, and the untended ones waiting on a review (`merging.md`),
+  repo, which recommends desk's drafts, or with two such items answering each on its ticket. Dependabot PRs desk never merges, and the untended ones waiting on a review (`merging.md`),
   are a line each.
 - **Merging PRs that stopped moving.** Per repo, under `Merging, no change for 2h or more`: each PR
   the last pass found in Merging whose head and check results have not changed for two hours, with
