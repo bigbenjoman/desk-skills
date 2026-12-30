@@ -28,13 +28,14 @@ export function coveredRefusal(r, state) {
 }
 
 // The one needs-you question for a refused ticket that is already covered, replacing any it asked before
-// with another share: build it anyway, narrow it to the uncovered part, or drop it. -> { added }
-export function askCovered(at, key, over, now = Date.now()) {
+// with another share: build it anyway, narrow it to the uncovered part, or drop it.
+// `approvedLaneC`: the refused admit carried --approved-lane-c, so its answer admits it with the flag. -> { added }
+export function askCovered(at, key, over, now = Date.now(), { approvedLaneC = false } = {}) {
   const state = repoStateOf(at);
   const prefix = coveredAskPrefix(key);
   const text = `${prefix} by ${over.path}: ${over.share}. Build it anyway (then /desk-admit ${key} again admits it), narrow it to the part not covered (answer narrow, then edit the ticket: desk admits it again once it is edited), or drop it?`;
   for (const a of readAsks(state)) if (a.text.startsWith(prefix) && a.text !== text) removeAsk(state, a.id);
-  return addAsk(state, text, now, { until: [key], settles: 'admit', choice: { options: COVERED_CHOICES } });
+  return addAsk(state, text, now, { until: [key], settles: 'admit', choice: { options: COVERED_CHOICES }, approvedLaneC });
 }
 
 // The park a route that seeds or admits a ticket straight into a queue gives a mostly covered one, or

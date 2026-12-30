@@ -92,8 +92,8 @@ const NOT_CODEX = { policy: 'codex-exec.mjs', why: "the repo's reviews subscript
 //      provider within `startLimit` is ended and fails, and counts towards the login's slow-start hold
 //      (codex-holds.mjs). A call refused by that hold also has `heldUntil`, when it lifts (epoch ms):
 //      nothing ran, and its caller waits rather than fails. A call desk refused has `refused`, what refused
-//      it (codex-refusals.mjs refusal), and, but for that hold, the error HOLD.
-export async function codexExec({ args, last, env = process.env, cwd = undefined, timeout, review = false, profile = null, program = null, startLimit = START_LIMIT_MS }) {
+//      it (codex-refusals.mjs refusal), and, but for that hold, the error HOLD. Aborting `signal` ends it.
+export async function codexExec({ args, last, env = process.env, cwd = undefined, timeout, review = false, profile = null, program = null, startLimit = START_LIMIT_MS, signal = null }) {
   const { args: pinned, refused } = fixedExec(args, env, cwd, review, profile);
   const quarantine = pinned && routeGuard(env);
   if (!quarantine) return { code: 1, timedOut: false, message: '', tail: '', error: HOLD, refused: refusal(refused ?? BLOCKED, args) };
@@ -104,7 +104,7 @@ export async function codexExec({ args, last, env = process.env, cwd = undefined
     return { code: 1, timedOut: false, message: '', tail: '', error: why, heldUntil: until, refused: refusal({ ...BLOCKED, why }, args) };
   }
   const since = Date.now();
-  const r = await groupExec({ bin: 'codex', program, args: pinned, env, cwd, timeout, quarantine, startLimit, reported: () => startReported(home) });
+  const r = await groupExec({ bin: 'codex', program, args: pinned, env, cwd, timeout, quarantine, startLimit, signal, reported: () => startReported(home) });
   if (!r.error || r.silent) {
     const { reviewCallEvidence } = await import('./codex-usage.mjs');
     const wt = args.includes('--cd') ? args[args.indexOf('--cd') + 1] : cwd ?? process.cwd();
@@ -120,13 +120,13 @@ export async function codexExec({ args, last, env = process.env, cwd = undefined
   return { code: r.code, timedOut: r.timedOut, message, tail: r.tail, error: r.error, ...(r.error === HOLD ? { refused: refusal(BLOCKED, args) } : {}) };
 }
 
-// Runs `bin` with `args` in its own process group, stdin closed, ended with the group at the timeout.
+// Runs `bin` with `args` in its own process group, stdin closed, ended with the group at the timeout or once `signal` aborts.
 // `program` is the file to start it from, else the PATH finds `bin`. With `out`, its stdout is collected
 // and returned as `stdout`; otherwise it is dropped.
 // A codex call reporting another model or provider is ended and quarantined; one reporting neither within
 // `startLimit` ms, or by the time it exits 0, is ended as `silent`; `reported` runs once it has reported both.
 //   -> Promise<{ code, timedOut, stdout, tail, error, silent }>
-export function groupExec({ bin, program = null, args, env = process.env, cwd = undefined, timeout, quarantine = null, startLimit = START_LIMIT_MS, reported = null, out = false }) {
+export function groupExec({ bin, program = null, args, env = process.env, cwd = undefined, timeout, quarantine = null, startLimit = START_LIMIT_MS, reported = null, out = false, signal = null }) {
   if (bin === 'codex' && !quarantine) throw new Error(HOLD);
   return new Promise((resolve) => {
     const child = spawn(program ?? bin, args, { stdio: ['ignore', out ? 'pipe' : 'ignore', 'pipe'], detached: true, env, cwd });
@@ -184,7 +184,10 @@ export function groupExec({ bin, program = null, args, env = process.env, cwd = 
       child.stdout?.destroy();
       settle(refused() ?? { code: 137, timedOut, stdout, tail, error: null });
     };
-    const timer = setTimeout(() => { timedOut = true; group('SIGTERM'); setTimeout(cutOff, KILL_GRACE_MS).unref(); }, timeout * 1000);
+    let ended = false;
+    const end = () => { ended = true; group('SIGTERM'); setTimeout(cutOff, KILL_GRACE_MS).unref(); };
+    const timer = setTimeout(() => { timedOut = true; end(); }, timeout * 1000);
+    signal?.addEventListener('abort', end, { once: true });
     const handlers = Object.keys(EXIT_FOR).map((sig) => [sig, () => { group('SIGKILL'); process.exit(128 + EXIT_FOR[sig]); }]);
     for (const [sig, h] of handlers) process.on(sig, h);
     let settled = false;
@@ -192,6 +195,7 @@ export function groupExec({ bin, program = null, args, env = process.env, cwd = 
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', end);
       clearTimeout(initTimer);
       for (const [sig, h] of handlers) process.off(sig, h);
       resolve(r);
@@ -202,7 +206,7 @@ export function groupExec({ bin, program = null, args, env = process.env, cwd = 
       // grace timer, which is unref'd: end the group now.
       if (code === 0) giveUp();
       if (refused()) return settle(refused());
-      if (timedOut) group('SIGKILL');
+      if (ended) group('SIGKILL');
       settle({ code: code ?? (signal ? 128 : 1), timedOut, stdout, tail, error: null });
     });
   });

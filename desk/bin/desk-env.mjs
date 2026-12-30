@@ -756,17 +756,18 @@ export function triagePlacement(rec, root = deskConfigRoot()) {
 // that repo's checkout with nothing of this repo's in its environment: {ok, line} or {ok: false, why, cmd},
 // with `busy` true when that repo's intake was running, so nothing there refused it, and `limited` true when a
 // usage limit stopped its triage. `why` is intake's own `not admitted KEY: ..` line where it printed one.
-// With `untilRelease` it is admitted there held until its release (intake.mjs admit --until-release).
-export function admitInRepo(p, key, { by, untilRelease = false }) {
+// With `untilRelease` it is admitted there held until its release (intake.mjs admit --until-release), and
+// with `approvedLaneC` on the person's approval of a lane C ticket (--approved-lane-c), which is checked there.
+export function admitInRepo(p, key, { by, untilRelease = false, approvedLaneC = false }) {
   const intake = join(runBin(), 'intake.mjs');
-  const hold = untilRelease ? ['--until-release'] : [];
+  const flags = [...(untilRelease ? ['--until-release'] : []), ...(approvedLaneC ? ['--approved-lane-c'] : [])];
   // This repo's copy is dropped once the admit is made, so it does not refuse it (batches.mjs belongsElsewhere).
   const from = currentRepo().slug ?? '';
-  const cmd = `cd ${p.root ?? `<${p.ghRepo}'s checkout>`} && DESK_ADMIT_FROM=${from} node ${join(binDir(), 'intake.mjs')} ${['admit', key, '--by', by, ...hold].join(' ')}`;
+  const cmd = `cd ${p.root ?? `<${p.ghRepo}'s checkout>`} && DESK_ADMIT_FROM=${from} node ${join(binDir(), 'intake.mjs')} ${['admit', key, '--by', by, ...flags].join(' ')}`;
   if (!p.root || !existsSync(p.root)) return { ok: false, why: `${p.ghRepo}'s checkout (its config §2 Primary repo root) is ${p.root ? `not at ${p.root}` : 'unset'}`, cmd };
   const env = childRepoEnv(p.root, { drop: ['DESK_AUTOPILOT_STATE', 'AUTOPILOT_WRITE_QUEUE'] });
   Object.assign(env, { DESK_SLUG: p.slug ?? slugOf(p.ghRepo), DESK_REPO_ROOT: p.root, DESK_ADMIT_FROM: from });
-  const x = spawnSync(process.execPath, [intake, 'admit', key, '--by', by, '--json', '--assign', 'no', ...hold], { cwd: p.root, env, encoding: 'utf8', maxBuffer: 64 << 20 });
+  const x = spawnSync(process.execPath, [intake, 'admit', key, '--by', by, '--json', '--assign', 'no', ...flags], { cwd: p.root, env, encoding: 'utf8', maxBuffer: 64 << 20 });
   const r = admitResult(x, key, `${p.ghRepo}'s intake is busy`);
   return r.ok ? r : { ...r, cmd };
 }

@@ -54,6 +54,7 @@ node ~/.claude/desk/bin/intake.mjs run --force                        # standing
 node ~/.claude/desk/bin/intake.mjs admit ABC-128 --by ben --front     # /desk-admit: intake's checks on named tickets, into the supervisor's batch; exit 11 refused
 node ~/.claude/desk/bin/intake.mjs admit ABC-129 --session            # the same, into the batch this session runs (not handed to the supervisor)
 node ~/.claude/desk/bin/intake.mjs admit ABC-131 --until-release      # the same, held whatever its blockers do until queue.mjs release ABC-131: nothing starts
+node ~/.claude/desk/bin/intake.mjs admit ABC-132 --by ben --approved-lane-c   # a lane C ticket whose Decisions hold the person's dated approval, for a debugging worker with a $40 cap
 node ~/.claude/desk/bin/intake.mjs forget ABC-127                     # a ticket intake handed to the digest, once fixed: the next intake tries it again
 node ~/.claude/desk/bin/spine-review.mjs brief ABC-126                # the read-only reviewer's prompt for a spine awaiting approval
 node ~/.claude/desk/bin/spine-review.mjs questions ABC-126 <reply>    # one approval question per spec, with the review's findings

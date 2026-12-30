@@ -16,6 +16,8 @@ import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
+// A queue row's record that the person approved a lane C ticket for the batch.
+const APPROVED_C = { by: 'ben', at: '2026-12-29T09:00:00.000Z', line: '2026-12-29 Ben: Approved to run in the batch as lane C.' };
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
 const T = scratch('desk-batch-');
 const HOME = join(T, 'home');
@@ -950,6 +952,7 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     'T-15': { key: 'T-15', state: 'triaged', merge_after: 'S-6' },
     'T-16': { key: 'T-16', state: 'triaged', merge_after: 'S-6' },
     'T-17': { key: 'T-17', state: 'parked', held_by: null, park: { question: 'held for capacity: later', kind: 'capacity', held_for: 'later', holder: 'ben', from: 'triaged', until_release: true, held_by: 'B-1|OUT-1', held_outside: 'OUT-1' } },
+    'T-18': { key: 'T-18', state: 'triaged', lane: 'B', approved_lane_c: APPROVED_C },
     'P-1': { key: 'P-1', state: 'triaged' },
     'O-1': { key: 'O-1', state: 'triaged', merge_order: 'P-1' },
     'O-2': { key: 'O-2', state: 'triaged', merge_order: 'P-1|B-2' },
@@ -967,7 +970,7 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   const yState = (...p) => join(namedS('Y-1'), ...p);
   mkdirSync(yState('triage'), { recursive: true });
   const onB1 = [{ key: 'B-1', category: 'indeterminate' }];
-  const recs = { 'T-1': { blockers: onB1 }, 'T-17': { blockers: onB1 }, 'T-4': { blockers: onB1, lane: 'C' }, 'T-8': { blockers: onB1 }, 'T-9': { blockers: [{ key: 'B-2', category: 'done' }] },
+  const recs = { 'T-18': { lane: 'C' }, 'T-1': { blockers: onB1 },'T-17': { blockers: onB1 }, 'T-4': { blockers: onB1, lane: 'C' }, 'T-8': { blockers: onB1 }, 'T-9': { blockers: [{ key: 'B-2', category: 'done' }] },
     'T-12': { blockers: [{ key: 'S-4', category: 'done' }] }, 'T-13': { blockers: [{ key: 'S-4', category: 'indeterminate' }] },
     'T-14': { blockers: [{ key: 'S-5', category: 'indeterminate' }] },
     'T-15': { blockers: [{ key: 'S-6', category: 'done' }], blocker_needs: { 'S-6': { needs: 'merge', why: 'the rollout flag must land first' } } },
@@ -977,7 +980,7 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     'O-5': { blockers: [{ key: 'P-4', category: 'indeterminate' }], blocker_needs: { 'P-4': { needs: 'build', why: 'it reads the new table' } } },
     'O-6': { blockers: [{ key: 'P-5', category: 'indeterminate' }], blocker_needs: { 'P-5': { needs: 'merge', why: 'both add a line to one list' } } },
     'O-7': { blockers: [{ key: 'P-6', category: 'done' }], blocker_needs: { 'P-6': { needs: 'merge', why: 'both add a line to one list' } } } };
-  for (const k of ['T-1', 'T-2', 'T-3', 'T-4', 'T-5', 'T-6', 'T-7', 'T-8', 'T-9', 'T-10', 'T-11', 'T-12', 'T-13', 'T-14', 'T-15', 'T-16', 'T-17', 'P-1', 'O-1', 'O-2', 'P-2', 'P-3', 'O-4', 'P-4', 'O-5', 'P-5', 'O-6', 'P-6', 'O-7']) {
+  for (const k of ['T-1', 'T-2', 'T-3', 'T-4', 'T-5', 'T-6', 'T-7', 'T-8', 'T-9', 'T-10', 'T-11', 'T-12', 'T-13', 'T-14', 'T-15', 'T-16', 'T-17', 'T-18', 'P-1', 'O-1', 'O-2', 'P-2', 'P-3', 'O-4', 'P-4', 'O-5', 'P-5', 'O-6', 'P-6', 'O-7']) {
     writeFileSync(yState('triage', `${k}.json`), JSON.stringify({ ticket: k, type: 'Bug', lane: 'A', lane_reason: 'r', summary: 's', branch: `fix/${k}`, files_in_scope: [`f/${k}`], unknowns: [], blockers: [], ...recs[k] }));
   }
   // A record caught mid-rewrite: the move must refuse before writing either queue.
@@ -1013,8 +1016,12 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   t('DS-1865 a move takes the hold until release with it, its blockers and holder kept',
     `${r.code} ${t17.state} ${t17.park?.kind} ${t17.park?.holder} ${t17.park?.held_for} ${t17.park?.held_by} ${t17.park?.held_outside} ${t17.held_by}`, '0 parked capacity ben later B-1|OUT-1 B-1|OUT-1 null');
 
+  r = moveTo('T-18');
+  const t18 = sq()['T-18'] ?? {};
+  t('DS-2104 AC1 an approved lane C ticket keeps its approval, its lane B and its place for a worker', JSON.stringify([r.code, t18.state, t18.lane, t18.approved_lane_c]), JSON.stringify([0, 'triaged', 'B', APPROVED_C]));
+
   r = moveTo('T-2');
-  const t2 = sq()['T-2'] ?? {};
+  const t2 =sq()['T-2'] ?? {};
   t('DS-665 AC4 a ticket with no holds and no briefing arrives as before', `${r.code} ${t2.state} ${t2.held_by} ${'held_outside' in t2} ${existsSync(join(standingS, 'briefings', 'T-2.md'))}`, '0 triaged null false false');
 
   r = moveTo('P-1');
@@ -1268,7 +1275,7 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     let msg = x.out;
     try { msg = String(JSON.parse(x.out).message); } catch { /* the raw output, to show what failed */ }
     const tickets = JSON.parse(readFileSync(env.DESK_QUEUE, 'utf8')).tickets ?? {};
-    return { seeded: Object.keys(tickets).join(' '), placed: Object.keys(tickets).filter((k) => tickets[k].placed === true).join(' '), msg };
+    return { tickets, seeded: Object.keys(tickets).join(' '), placed: Object.keys(tickets).filter((k) => tickets[k].placed === true).join(' '), msg };
   };
   // SO-3 gates SO-4 and SO-6 directly and SO-5 through SO-4; SO-1 and SO-2 gate none.
   rec('SO-1'); rec('SO-2'); rec('SO-3'); rec('SO-4', 1, ['SO-3']); rec('SO-5', 1, ['SO-4']); rec('SO-6', 1, ['SO-3']);
@@ -1296,6 +1303,11 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   t('DS-847 AC5 and the plan says the order named is kept', kept.msg.includes(`\nSPAWN ORDER — ${KEEP_ORDER_RULE}\n  1. SO-1`), true);
   t('#1623 --keep-order places each seeded ticket, so the pass\'s re-sort keeps the order named', kept.placed, 'SO-1 SO-2 SO-3 SO-4 SO-5 SO-6');
   t('#1623 a plain seed places none', hub.placed, '');
+  // An epic's children are admitted before its plan is seeded over them.
+  for (const k of ['SO-41', 'SO-42']) { rec(k); const f = join(SO, 'triage', `${k}.json`); writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), lane: 'C' })); }
+  const lanes = seed(['SO-41', 'SO-42'], [], { 'SO-41': { lane: 'B', approved_lane_c: APPROVED_C }, 'SO-42': { lane: 'C' } }).tickets;
+  t('DS-2104 AC1 a plan seeded over an approved lane C ticket leaves it lane B and ready, and parks one not approved',
+    JSON.stringify(['SO-41', 'SO-42'].map((k) => [lanes[k].lane, lanes[k].state, lanes[k].approved_lane_c?.line ?? null])), JSON.stringify([['B', 'triaged', APPROVED_C.line], ['C', 'parked', null]]));
 }
 
 // #1591: seeding makes each unassigned ticket the person's before it is placed, under §3
