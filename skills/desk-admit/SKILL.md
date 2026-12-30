@@ -235,7 +235,7 @@ below as `(Recommended)`, with its reason as the description:
 | `lane C` or `lane D` | Work it in its own session: `/desk-ticket <TICKET>`. For a lane C bug, offer `--approved-lane-c` too | Leave it out of the batch |
 | `open question(s): …` | Answer each one now; record the answers on the ticket (`desk-jira`). One a linked design frame answers was read above | Run step 1 again for it |
 | `lint (blocking): …` | Fix what no comment settled (above) as the finding says (`desk-jira`) | Run step 1 again for it |
-| `already covered by <path>: <share>` | None (the user's call): build anyway, narrow it to the uncovered part (`desk-jira`), or drop it; answer its needs-you question to match | Run step 1 again, unless dropped |
+| `already covered by …` or `already delivered by …` | Delivered: drop it. Covered: none (the user's call): build, narrow (`desk-jira`) or drop. Answer its needs-you question to match | Run step 1 again, unless dropped |
 | `design not snapshotted: <URL>…` | Snapshot it as step 0 says, or, where it will not read, import its HTML export (step 0) | Run step 1 again for it |
 | `size L` or `XL` | Split it into tickets of size M or less (`desk-jira`) | Admit the new tickets |
 | `blocked by <B>, which failed in the batch` | Requeue `<B>` (`queue.mjs requeue <B>`), or drop it if it will not be done | Run step 1 again for it |

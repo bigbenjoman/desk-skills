@@ -51,6 +51,7 @@ const WORKER_BIN = Object.freeze(new Set([
   'evidence.mjs', 'decisions.mjs', 'not-now.mjs', 'needs-you.mjs', 'desk-lines.mjs', 'test-scope.mjs', 'lint-scope.mjs', 'row-filter.mjs', 'harvest.mjs',
 ]));
 const TEST_PATH = /(^|\/)(tests?|__tests__|fixtures)\/|(^|\/)test_[^/]*$|\.(test|spec)\.[cm]?[jt]sx?$/;
+export const isTestPath = (path) => TEST_PATH.test(path);
 
 // Whether a repo path changes how a worker behaves: under skills/, agents/ or hooks/, or one of
 // WORKER_BIN, and never a test.
