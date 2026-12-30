@@ -71,8 +71,7 @@ node ~/.claude/desk/bin/desk-design.mjs write $DESK_STATE/designs/<TICKET> --url
 node ~/.claude/desk/bin/desk-design.mjs check <TICKET>    # now an advisory naming the snapshot
 ```
 
-The snapshot holds every file the boards need, so the worker builds from it even once the artifact
-cannot be read. **An artifact that returns a summary or an error, not its files**, is not one this
+**An artifact that returns a summary or an error, not its files**, is not one this
 subscription can read (one holding a brand font is never shared): never admit on a summary. Ask the user now, before step 1, in one `AskUserQuestion` (header the ticket
 key): give the design's HTML export, the self-contained HTML file Claude Design downloads, by its
 path (Recommended: it needs no sharing), or share the artifact `<URL>` with this subscription and
@@ -109,6 +108,7 @@ node ~/.claude/desk/bin/intake.mjs admit <TICKET>... --by <who> [--front] [--ses
   runs its passes); step 2's `is run by a session` row says when.
 - `--base <branch>`: read `references/base.md`.
 - `--until-release`: queue it now, start it only on the user's word: read `references/until-release.md`.
+- `--approved-lane-c`: the user approved a lane C ticket: read `references/approved-lane-c.md`.
 
 It triages each ticket afresh (a minute or two each), as many at once as config §3b
 "Triage concurrency" allows, and admits each one as soon as it and its blockers in the call are
@@ -232,7 +232,7 @@ below as `(Recommended)`, with its reason as the description:
 
 | `<why>` says | Recommended | Then |
 |---|---|---|
-| `lane C` or `lane D` | Work it in its own session: `/desk-ticket <TICKET>` (a worker would only park on it) | Leave it out of the batch |
+| `lane C` or `lane D` | Work it in its own session: `/desk-ticket <TICKET>`. For a lane C bug, offer `--approved-lane-c` too | Leave it out of the batch |
 | `open question(s): …` | Answer each one now; record the answers on the ticket (`desk-jira`). One a linked design frame answers was read above | Run step 1 again for it |
 | `lint (blocking): …` | Fix what no comment settled (above) as the finding says (`desk-jira`) | Run step 1 again for it |
 | `already covered by <path>: <share>` | None (the user's call): build anyway, narrow it to the uncovered part (`desk-jira`), or drop it; answer its needs-you question to match | Run step 1 again, unless dropped |

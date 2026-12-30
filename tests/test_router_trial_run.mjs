@@ -1,6 +1,6 @@
 // suite: router trial in the pass (review repairs on the approved route, their controls, stops, give-backs, outcomes, progress)
 // layer: L2
-// covers: desk/bin/pass/router-trial-run.mjs desk/bin/model-router-pilot.mjs desk/bin/worker-cost.mjs desk/bin/launched-model.mjs desk/bin/phase0-report.mjs
+// covers: desk/bin/router-codex.mjs desk/bin/pass/router-trial-run.mjs desk/bin/model-router-pilot.mjs desk/bin/worker-cost.mjs desk/bin/launched-model.mjs desk/bin/phase0-report.mjs
 // Synthetic approvals only, signed by a key made here. No worker is started: a session is the log it would have left.
 import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync, sign } from 'node:crypto';
@@ -18,11 +18,14 @@ const TR = await import(join(BIN, 'pass', 'router-trial-run.mjs'));
 const { startLane } = await import(join(BIN, 'pass', 'start-lane.mjs'));
 const { LIVE_ADAPTER, pilotReport, pilotStart, replayPilot, trialProgress } = await import(join(BIN, 'model-router-pilot.mjs'));
 const { approvalPath, ledgerState, readLedger } = await import(join(BIN, 'model-router-paid.mjs'));
-const { planDigest } = await import(join(BIN, 'model-router-report.mjs'));
+const { planDigest, renderPilot } = await import(join(BIN, 'model-router-report.mjs'));
 const { checkPolicy } = await import(join(BIN, 'model-router.mjs'));
 const { effortProof, modelStep } = await import(join(BIN, 'launched-model.mjs'));
 const { spawnLine } = await import(join(BIN, 'phase0-report.mjs'));
 const { stable } = await import(join(BIN, 'desk-ci.mjs'));
+const { readReport, writeReport } = await import(join(BIN, 'router-codex.mjs'));
+const { routerBegin, routerHeld, routerOffer, routerPreflight } = await import(join(BIN, 'pass', 'router-live-run.mjs'));
+const { approveLive } = await import(join(BIN, 'model-router-live.mjs'));
 
 let fails = 0;
 const t = (name, got, want) => { const g = JSON.stringify(got), w = JSON.stringify(want); const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
@@ -70,10 +73,10 @@ function trial({ plan: planOver = {}, approval = {} } = {}) {
       asked.push(own.AUTOPILOT_MODEL ?? null);
       const { model, during, ...a } = answers.shift() ?? {};
       during?.();
-      env = { ...own, ...(model ? { AUTOPILOT_MODEL: model } : {}) };
+      env = { ...v, ...own, ...(model ? { AUTOPILOT_MODEL: model } : {}) };
       return { failure: null, limit: false, cost: { usd: null, turns: null, skipped: true }, ...a };
     }, () => env)(vars);
-    return { asked, pre, budget: env.AUTOPILOT_BUDGET_USD ?? null };
+    return { asked, pre, budget: env.AUTOPILOT_BUDGET_USD ?? null, env };
   };
   // One start as pass.mjs makes it: the offer, its preflight, its running record, and a control's line once it runs.
   const start = async (key, sid = `s-${key}`) => {
@@ -91,6 +94,8 @@ function trial({ plan: planOver = {}, approval = {} } = {}) {
     opts: { ...ctx.pilotOpts, out }, spend: () => ledgerState(readLedger(out)).total };
 }
 const REVOKED = { revoked_at: '2026-12-21T11:00:00.000Z' };
+// A finished report kept in pilot folder `out`, a Claude-only trial's that did not pass unless `plan` or `verdict` says otherwise.
+const keepReport = (out, { verdict = 'blocked', ...plan } = {}) => writeReport(out, { verdict, plan: { digest: 'c'.repeat(16), route: ROUTE, control_route: FX.plan.control_route, ...plan } }, { stamp: 'made up', now: START });
 
 // ---- AC1, AC2: what starts on the trial -------------------------------------------------------------------
 {
@@ -103,7 +108,8 @@ const REVOKED = { revoked_at: '2026-12-21T11:00:00.000Z' };
   const usual = ROUTE.replace(':high', ':default'), plain = trial({ plan: { route: usual, control_route: FX.plan.control_route.replace(':high', ':default') } });
   plain.ctx.pilotOpts.policy = checkPolicy({ ...FX.policy, candidates: [...FX.policy.candidates, { ...FX.policy.candidates[1], effort: 'default' }], activities: { repairs: { routes: [usual] } } });
   t('AC1 AC2 a plan at the default effort sets that, never leaving it to the repo\'s row or a lever', ['AC-1', 'AC-11'].map((k) => plain.offer(k).env?.AUTOPILOT_EFFORT), ['default', 'default']);
-  const codex = trial({ plan: { control_route: 'codex/gpt-6.1-sol@codex:high' } });
+  const codex = trial({ plan: { control_route: 'codex/gpt-6.1-sol@codex:medium' } });
+  keepReport(codex.out);
   t('AC2 a control on a route the pass cannot launch starts as usual', [codex.offer('AC-11').arm, /on Claude alone/.test(codex.offer('AC-11').why)], [null, true]);
   t('AC2 its control sets no model of the trial\'s but its route\'s effort, and is recorded with its pair', [b.arm, b.env, p.ledger().at(-1)], ['control', { AUTOPILOT_ROUTER_TRIAL: 'control', AUTOPILOT_EFFORT: 'high' },
     { kind: 'control', plan_digest: p.plan.digest, ticket: 'AC-11', pair: 'AC-1', session: 's-AC-11', model: 'opus', effort: 'high', ready_at: iso(START - 10 * MIN), at: iso(START) }]);
@@ -123,9 +129,11 @@ const REVOKED = { revoked_at: '2026-12-21T11:00:00.000Z' };
     ['no approval', { approval: false }, /there is no approval/], ['a revoked one', { approval: REVOKED }, /was revoked/],
     ['an expired one', { approval: { expires_at: '2026-12-21T11:59:00.000Z' } }, /expired/],
     ['one that names a sandbox adapter', { approval: { adapter: 'fixture-worker' } }, /this start would run on desk-worker/],
-    ['a route the pass cannot launch', { plan: { route: 'codex/gpt-6.1-sol@codex:high' } }, /on Claude alone/],
+    ['a route the pass cannot launch', { plan: { route: 'codex/gpt-6.1-sol@codex:high' } }, /at medium effort alone/],
   ]) {
-    const p = trial(how), offers = [await p.start('AC-1'), await p.start('AC-11')];
+    const p = trial(how);
+    keepReport(p.out);
+    const offers = [await p.start('AC-1'), await p.start('AC-11')];
     t(`AC3 ${name}: neither a pilot nor, with no approval in force, its control starts on the trial`, [offers[0].arm, why.test(offers[0].why), p.kinds()], [null, true, name.startsWith('a route') || name.startsWith('one that') ? ['control'] : []]);
   }
   const p = trial();
@@ -431,6 +439,179 @@ logged([claimed(1), claimed(2)]);
   p.approve(REVOKED);
   t('AC9 revoked, it still says how far it got, stopped', [seen().state, seen().finished], ['stopped', 1]);
   t('AC9 with no plan, an unapproved one or one of another activity there is nothing to show', [trialProgress({ ...p.opts, out: join(dir, 'none') }), trialProgress(trial({ approval: false }).opts), trialProgress(trial({ plan: { activity: 'build' } }).opts)], [null, null, null]);
+}
+
+// ---- DS-2092: Codex, after a Claude-only trial has reported ------------------------------------------------------------
+const GPT = 'gpt-6.1-sol', CODEX = `codex/${GPT}@codex:medium`, CX = { tool: 'codex', name: 'cx', dir: join(dir, 'cx'), folder: join(dir, 'cx'), rule: 'default', n: 4 };
+const CODEX_POLICY = checkPolicy({ ...FX.policy, requirements: { ...FX.policy.requirements, harnesses: ['claude-code', 'codex'] }, activities: { repairs: { routes: [CODEX, ROUTE] } },
+  candidates: [...FX.policy.candidates, { ...FX.policy.candidates[0], provider: 'codex', model: GPT, harness: 'codex', effort: 'medium' }] });
+// With live routing on too, a trial start given up at its preflight is live routing's, as one refused at its offer is.
+async function givenUpUnderLive(standing) {
+  const p = codexTrial(), out = p.ctx.liveOut = `${p.out}-live`, asked = [], logged = [];
+  mkdirSync(out);
+  approveLive({ repo: REPO, activity: 'repairs', cap_usd: 10, out, now: new Date(START),
+    report: { verdict: 'ready_for_decision', blocks: [], plan: { digest: 'd'.repeat(16), repo: REPO, activity: 'repairs', arm: 'control', route: ROUTE, control_route: FX.plan.control_route, thresholds: FX.plan.thresholds } } });
+  if (standing) p.ctx.pilotOpts.standing = standing;
+  p.ctx.logPreflight = (key, cost) => { if (!cost.skipped) logged.push(cost.usd); };
+  const offer = routerOffer(p.ctx, p.tk('AC-1')), first = offer.arm, answers = [{ limit: true, failure: 'limit', cost: { usd: 0.1, turns: 1, skipped: false } }, { cost: { usd: 0.5, turns: 1, skipped: false } }];
+  let env = {};
+  const pre = await routerPreflight(p.ctx, p.tk('AC-1'), offer, { sid: 's', base: 'opus' }, async (v, own) => { asked.push(own.AUTOPILOT_MODEL ?? null); env = { ...own }; return { failure: null, limit: false, ...answers.shift() }; }, () => env)({});
+  const { wait, pick } = routerHeld(offer, { pre, pick: {}, wait: null }), began = !wait && routerBegin(p.ctx, p.tk('AC-1'), offer);
+  p.settle();
+  return { first, asked, offer, pre, logged, wait, pick, began, live: readLedger(out).map((r) => [r.kind, r.usd ?? r.route]), trialSpend: p.spend() };
+}
+// A trial of that route on a computer with a Codex subscription: `kept` is the finished report its folder keeps, if any.
+function codexTrial({ kept = {}, ...how } = {}) {
+  const p = trial({ ...how, plan: { route: CODEX, ...how.plan } });
+  if (kept) keepReport(p.out, kept);
+  Object.assign(p.ctx.pilotOpts, { policy: CODEX_POLICY, standing: (c) => ({ allowance: 'ok', ...(c.provider === 'codex' ? { context_tokens: 400_000 } : {}) }) });
+  p.opts = { ...p.ctx.pilotOpts, out: p.out };
+  Object.assign(p.ctx, { ownLogin: { name: 'own', dir: '/own', configDir: null }, vendorRoute: () => ({ codex: CX }), nativeModel: () => GPT, checkLogin: () => ({ state: 'signed in' }), codexReading: () => ({ until: null }),
+    qRun: ([cmd, key]) => { Object.assign(p.tk(key), { state: 'triaged', session_id: null, park: null }); p.requeued.push(`${cmd} ${key}`); return { ok: true, out: '' }; } });
+  p.requeued = [];
+  // The log a Codex session left: its start, each model its own log named, and, once it ended, how.
+  p.codexLog = (key, { models = [GPT], end = 'patch', started = true, usd = 1, ms = 30 * MIN } = {}) => writeFileSync(join(p.state, 'logs', `${key}.log`), [
+    { type: 'desk_spawn', session: p.tk(key).session_id, stage: 'task', model: GPT, effort: 'medium', at: iso(p.at.now) }, ...models.map((model) => ({ type: 'desk_codex_model', model, at: iso(p.at.now) })),
+    ...(end ? [{ type: 'desk_codex_usage', model: GPT, tokens: usd == null ? null : { input: 10, output: 10, cache_read: 0, cache_write: 0 }, usd, started, end, at: iso(p.at.now + ms) }, { type: 'assistant', message: { content: [{ type: 'text', text: `AUTOPILOT_PARK: codex ${end}` }] } }] : []),
+  ].map((d) => JSON.stringify(d)).join('\n'));
+  // Its patch left for the pass to publish, parked on `question`.
+  p.park = (key, question = 'codex patch: waits') => {
+    mkdirSync(join(p.state, 'parks'), { recursive: true });
+    put(join(p.state, 'parks', `${key}.json`), { question: 'codex patch: waits', codex_patch: { worktree: '/wt' } });
+    Object.assign(p.tk(key), { state: 'parked', park: { question }, login: { codex: { name: 'cx' } } });
+  };
+  return p;
+}
+{
+  const none = codexTrial({ kept: null }), refused = pilotStart({ ticket: 'AC-1', activity: 'repairs' }, none.opts).refusal;
+  t('DS-2092 AC1 with no Claude-only report the gate refuses a Codex plan, saying which report is missing', [refused.type, /no finished report of a trial with Claude on both sides is kept in .*reports$/.test(refused.why)], ['claude_report_missing', true]);
+  t('DS-2092 AC1 so neither its repairs nor its controls start on it, and nothing is reserved', [none.offer('AC-1').arm, none.offer('AC-11').arm, none.kinds()], [null, null, []]);
+  const g = await givenUpUnderLive();
+  t('a Codex trial start given up at its preflight, with live routing on, starts on the route that chooses and counts to its cap, the trial charged its own preflight alone',
+    [g.first, g.asked, g.offer.arm, g.offer.route, g.pick, g.pre.cost.usd, g.logged, g.began, g.live, g.trialSpend], ['pilot', [GPT, SONNET], 'live', ROUTE, {}, 0.5, [0.1], true, [['preflight', 0.5], ['start', ROUTE]], 0.1]);
+  const none_ = await givenUpUnderLive((c) => ({ allowance: c.provider === 'codex' ? 'ok' : 'exhausted', context_tokens: 400_000 }));
+  t('and is held where live routing has no route for it, never started on the configured model', [none_.asked, /its route is held: live routing/.test(none_.wait), none_.began, none_.live], [[GPT], true, false, []]);
+  const own = codexTrial({ kept: { route: CODEX } });
+  t('DS-2092 AC1 a Codex trial\'s own report is no Claude-only one', pilotStart({ ticket: 'AC-1', activity: 'repairs' }, own.opts).refusal.type, 'claude_report_missing');
+  t('DS-2092 AC2 nor does any report stand in for a signed approval', [codexTrial({ approval: false }), codexTrial({ approval: REVOKED })].map((p) => pilotStart({ ticket: 'AC-1', activity: 'repairs' }, p.opts).refusal.type), ['approval_missing', 'approval_revoked']);
+
+  const p = codexTrial(), o = p.offer('AC-1');
+  const { env, budget } = await p.preflight('AC-1', o, { answers: [{ cost: { usd: 0.1, turns: null, skipped: false } }] });
+  t('DS-2092 AC2 with one, whatever its verdict, a named repair starts on Codex as a fix-up of its pull request, under the plan\'s limit', [o.arm, env.AUTOPILOT_MODEL, env.AUTOPILOT_CODEX_HOME, env.AUTOPILOT_CODEX_FIX, env.AUTOPILOT_ROUTER_TRIAL, budget], ['pilot', GPT, CX.dir, '7', 'pilot', '3.5']);
+  t('DS-2092 AC2 recorded as a trial attempt on that route', [p.kinds(), p.ledger()[0].route], [['reserve', 'launch', 'preflight'], CODEX]);
+  const claude = { login: {}, row: 'login=null' };
+  t('DS-2092 AC2 and its session is recorded on the Codex subscription, where one that falls back keeps its own', [routerHeld(o, { pick: claude, wait: null }).pick.codex.name, routerHeld({ ...o, arm: null }, { pick: claude, wait: null }).pick === claude], ['cx', true]);
+  t('DS-2092 AC2 its control still runs on Claude', [(await p.preflight('AC-11', p.offer('AC-11'))).env.AUTOPILOT_MODEL, p.offer('AC-11').arm], ['opus', 'control']);
+
+  const usual = (change) => { const q = codexTrial(); change(q); const { arm, why } = q.offer('AC-1'); return [arm, why, q.kinds().length]; };
+  for (const [name, change, why] of [
+    ['out of allowance', (q) => { q.ctx.pilotOpts.standing = (c) => ({ allowance: c.provider === 'codex' ? 'exhausted' : 'ok', context_tokens: 400_000 }); }, /allowance_exhausted/],
+    ['at its limit since', (q) => { q.ctx.codexReading = () => ({ until: Date.now() / 1000 + 3600 }); }, /usage limit until/],
+    ['signed out', (q) => { q.ctx.checkLogin = () => ({ state: 'signed out' }); }, /signed out/],
+    ['on a blocked login', (q) => { const home = `${q.out}-cx`; mkdirSync(home); writeFileSync(join(home, '.desk-model-mismatch'), 'x'); q.ctx.vendorRoute = () => ({ codex: { ...CX, dir: home } }); }, /blocked until a person clears it/],
+    ['whose login codes with another model', (q) => { q.ctx.nativeModel = () => 'gpt-6.2-sol'; }, /codes with gpt-6\.2-sol, not gpt-6\.1-sol/],
+    ['not allowed for this repo', (q) => { q.ctx.vendorRoute = () => null; }, /codex-review/],
+    ['asked for a clean rebuild', (q) => { q.tk('AC-1').fix.escalate = 'clean'; }, /own branch/],
+  ]) {
+    const [arm, said, rows] = usual(change);
+    t(`DS-2092 AC2 a Codex route ${name} starts nothing on it: the repair starts as usual`, [arm, why.test(said), rows], [null, true, 0]);
+  }
+  for (const [name, answer] of [['at its limit', { limit: true, failure: 'limit', limitWhy: 'at its limit' }], ['failing its checks', { failure: '  EDIT FAIL' }]]) {
+    const q = codexTrial(), offer = q.offer('AC-1'), r = await q.preflight('AC-1', offer, { answers: [{ ...answer, cost: { usd: 0.1, turns: null, skipped: false } }] });
+    q.settle();
+    t(`DS-2092 AC2 a Codex preflight ${name} holds no Claude work: the start is made again as usual, charged that alone`, [r.asked, r.env.AUTOPILOT_CODEX_HOME ?? null, offer.arm, q.spend()], [[GPT, null], null, null, 0.1]);
+  }
+}
+{
+  // The start check, on a running session.
+  for (const [name, models, why] of [['names another model', ['gpt-6.2-sol'], /ran gpt-6\.2-sol/], ['moves to another model', [GPT, 'gpt-6.2-sol'], /ran gpt-6\.1-sol then gpt-6\.2-sol/], ['names none once the wait is over', [null], /named no model by the end of its start check's wait/]]) {
+    const p = codexTrial();
+    await p.start('AC-1'); await p.start('AC-2');
+    p.codexLog('AC-1', { models, end: null });
+    p.codexLog('AC-2', { end: null });
+    p.settle();
+    t(`DS-2092 AC3 a Codex attempt whose session log ${name} is stopped, and no new attempt starts`, [p.ended.length, p.tk('AC-1').state, p.tk('AC-2').state, p.offer('AC-3').arm, why.test(p.offer('AC-3').why), p.offer('AC-13').arm], [1, 'triaged', 'running', null, true, null]);
+    p.settle();
+    t('DS-2092 AC3 and it has failed, its reservation kept as its cost is not known', [p.last().status, p.spend()], ['failed', 8]);
+  }
+  const p = codexTrial();
+  await p.start('AC-1');
+  p.codexLog('AC-1', { models: [], end: null });
+  p.settle();
+  t('DS-2092 AC3 one that has named none yet, its wait not over, runs on', [p.ended.length, p.tk('AC-1').state, p.offer('AC-2').arm], [0, 'running', 'pilot']);
+  const gone = codexTrial();
+  await gone.start('AC-1');
+  gone.codexLog('AC-1', { models: [], end: 'failed', usd: null });
+  gone.tk('AC-1').state = 'failed';
+  gone.settle();
+  t('DS-2092 AC3 so is one codex\'s own start check ended, having named none', [gone.last().status, gone.last().identity, gone.offer('AC-2').arm], ['failed', 'unproven', null]);
+}
+{
+  // How an attempt ends: by its patch, which the pass publishes, or by its subscription.
+  const p = codexTrial();
+  await p.start('AC-1');
+  p.codexLog('AC-1');
+  p.park('AC-1');
+  p.settle();
+  t('DS-2092 AC2 an attempt is open until the pass has published its patch', [p.last() ?? null, p.offer('AC-1').why], [null, 'AC-1 has an attempt that is not settled']);
+  Object.assign(p.tk('AC-1'), { state: 'done', park: null });
+  p.settle();
+  t('DS-2092 AC2 and has completed once it is, at its cost', [p.last().status, p.last().identity, p.spend()], ['completed', 'matched', 1]);
+  const refused = codexTrial();
+  await refused.start('AC-1');
+  refused.codexLog('AC-1');
+  refused.park('AC-1', 'codex: its checks failed');
+  refused.settle();
+  t('DS-2092 AC2 one whose patch the pass would not publish has failed, and waits for the person as any does', [refused.last().status, refused.requeued], ['failed', []]);
+  for (const [name, log, status] of [['its subscription\'s limit ended', { end: 'limit' }, 'cut_short'], ['a hold kept from starting', { models: [], end: 'held', started: false, usd: null }, 'not_run'], ['a restart ended', { end: null }, 'cut_short'], ['its budget ended', { end: 'budget' }, 'failed']]) {
+    const q = codexTrial({ approval: { cap_usd: 20 } });
+    await q.start('AC-1');
+    q.codexLog('AC-1', log);
+    Object.assign(q.tk('AC-1'), { state: 'parked', park: { question: 'waits' }, login: { codex: { name: 'cx' } } });
+    q.settle();
+    t(`DS-2092 a Codex attempt ${name} is ${status}, and its repair starts again rather than wait for Codex`, [q.last().status, q.requeued, q.offer('AC-1').arm], [status, ['requeue AC-1'], 'pilot']);
+  }
+}
+{
+  // One computer, one pair at a time: a Claude-only trial to its end, then a Codex one in the same folder.
+  const pair = { cases: [FX.plan.cases[0]], thresholds: { ...FX.plan.thresholds, min_pairs: 1 } };
+  const finish = (p, end) => {
+    Object.assign(process.env, { DESK_AUTOPILOT_STATE: p.state, DESK_QUEUE: join(p.state, 'queue.json') });
+    end('AC-1'); p.end('AC-11', { model: OPUS, usd: 2, ms: 60 * MIN });
+    p.at.now += 60 * MIN;
+    p.settle(); merge(p, 'AC-1', 1); merge(p, 'AC-11', 2);
+    p.tk('AC-1').fix_tries.push(repair(START + 40 * MIN));
+    writeFileSync(join(p.state, 'review-misses.jsonl'), '{"pr":1,"misses":[]}\n{"pr":2,"misses":[{"kind":"docs"}]}\n');
+    put(process.env.DESK_QUEUE, p.Q);
+  };
+  const first = trial({ plan: pair });
+  await first.start('AC-1'); await first.start('AC-11');
+  first.settle();
+  t('DS-2092 AC1 a trial still running keeps no report', readReport(first.out, first.plan.digest), null);
+  finish(first, (key) => first.end(key));
+  first.settle();
+  const kept = readReport(first.out, first.plan.digest);
+  t('DS-2092 AC1 the pass keeps the report of one that has finished, though it did not pass, and says so', [kept.report.verdict, kept.report.plan.route, first.report.advanced.filter((l) => /its report is kept \(blocked\)/.test(l)).length], ['blocked', ROUTE, 1]);
+  const savedAt = () => { first.at.now += MIN; first.settle(); return readReport(first.out, first.plan.digest).saved_at; };
+  const same = savedAt();
+  writeFileSync(join(first.state, 'review-misses.jsonl'), '{"pr":1,"misses":[]}\n');
+  t('DS-2092 it is worked out again only where what it is made from has changed, and said once', [same === kept.saved_at, savedAt() === iso(first.at.now), first.report.advanced.filter((l) => /its report is kept/.test(l)).length], [true, true, 1]);
+  const lost = trial({ plan: pair });
+  await lost.start('AC-1'); await lost.start('AC-11');
+  lost.end('AC-1');
+  lost.at.now += 60 * MIN;
+  lost.settle(); merge(lost, 'AC-1', 1); lost.settle();
+  t('DS-2092 AC1 nor does one with a control that never ended, though its repair has', [lost.ledger().filter((r) => r.kind === 'end').map((r) => r.ticket), readReport(lost.out, lost.plan.digest)], [['AC-1'], null]);
+
+  const p = codexTrial({ kept: null, plan: pair });
+  writeReport(p.out, kept.report, { stamp: kept.stamp, now: START });
+  await p.start('AC-1'); await p.start('AC-11');
+  finish(p, (key) => { p.codexLog(key); Object.assign(p.tk(key), { state: 'done' }); });
+  p.settle();
+  const r = pilotReport({ ...p.opts, fx: { gbp: 1, as_of: '2026-12-20' } }), side = ({ gbp, hours, rework, accepted_heads, quality }) => [gbp, hours, rework, accepted_heads, quality];
+  t('DS-2092 AC4 a finished Codex trial\'s report sets Codex beside its Claude control on cost, time, fix tries and outcome', [r.plan.route, r.plan.control_route, side(r.arms.pilot), side(r.arms.control), r.evidence.missing], [CODEX, FX.plan.control_route, [1, 0.5, 1, 1, 1], [2, 1, 0, 1, 0], {}]);
+  t('DS-2092 AC4 in print too', ['pilot: 1 accepted head(s)', 'control: 1 accepted head(s)', '(£1)', '(£2)', 'rework rounds a ticket 1', 'rework rounds a ticket 0'].filter((s) => !renderPilot(r).join('\n').includes(s)), []);
+  t('DS-2092 AC5 and it is kept beside the Claude-only one, for live routing to read', [readReport(p.out, p.plan.digest).report.plan.route, readReport(p.out, first.plan.digest).report.plan.route], [CODEX, ROUTE]);
 }
 
 // ---- its starts are no evidence for the levers ------------------------------------------------------------------------

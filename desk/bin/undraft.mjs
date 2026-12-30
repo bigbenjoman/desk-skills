@@ -4,7 +4,8 @@
 //
 //   ready   every fact holds and config §3 pr-ready allows it: gh pr ready, then the merge driver
 //           merges it once it is green
-//   wait    nothing for anyone to do yet: checks still running, or GitHub has not worked out whether
+//   wait    nothing for anyone to do yet: checks still running, or not listed yet at a new head by a
+//           workflow that skips drafts (`unlisted_since`), or GitHub has not worked out whether
 //           the head conflicts with its base (it reports UNKNOWN until it has, after every base move), or
 //           only checks waiting on an offline self-hosted runner, and review gates, are not green
 //           (runnerChecks): a queued one is left queued and a cancelled one re-run once the runner is
@@ -37,7 +38,8 @@
 //           verdict check alone is red, as it is on a carried verdict: the pass sends
 //           it to a review worker (fix-tries.mjs reviewTry), and to the person once no try is left.
 //           `targeted`, when set, is what an older clean review that did not carry still needs
-//           read at the head (reviewScope), so that review worker reads only that
+//           read at the head (reviewScope), so that review worker reads only that. `seat`: its review is
+//           clean but ran with no Codex seat, so it is reviewed again (fix-tries.mjs seatTry)
 //   checks  a required check is red: the pass sends it to a fix worker (fix-tries.mjs draftChecksFix),
 //           and to the person once no try is left; `failing` is the gate's failing checks
 //   findings  the review at its head found a P0, a P1 or a listed P2 not deferred, or a requirement gap where §3
@@ -81,6 +83,7 @@ import {
   isBaseMerge,
   treeOf,
 } from './base-merge.mjs';
+import { seatMissing } from './codex-seat.mjs';
 import { pairs } from './desk-env.mjs';
 import { draftReleased } from './draft-hold.mjs';
 import {
@@ -106,6 +109,7 @@ import {
 import {
   OFFLINE_RUNNER_MS,
   PENDING_LIMIT_MS,
+  READY_STARTS_CI,
   SKIPPED_ON_DRAFT,
   evaluateGate,
   ghTime,
@@ -113,6 +117,7 @@ import {
   isHuman,
   latestPerCheck,
   loginIn,
+  pinnedMerge,
   since,
   skippedOnly,
   utcMinute,
@@ -239,8 +244,9 @@ export function cleanAtHead(reviews, handle, head, row) {
 // (carry(sha, body), given the review's body: verdictCarries, or restsOnCarries with the review-reuse
 // lever on) is read as at the head; `carried` names its commit, and `range` the base range checked when
 // carry returns one. A clean one that does not hold there gets `targeted`, what scope(sha, body) says
-// the head still needs read (reviewScope), when it says one.
-export function verdictAtHead(reviews, handle, head, clean, carry, scope = null) {
+// the head still needs read (reviewScope), when it says one. A clean one `seat(body, sha)` gives a reason to
+// hold (codex-seat.mjs seatMissing: it ran with no Codex seat) is not clean, and `v.seat` says that is all.
+export function verdictAtHead(reviews, handle, head, clean, carry, scope = null, seat = seatMissing) {
   const plain = !Object.keys(pairs(clean)).length;
   const review = latestReview(reviews, handle);
   const verdict = plain ? null : review?.verdict ?? null;
@@ -257,7 +263,16 @@ export function verdictAtHead(reviews, handle, head, clean, carry, scope = null)
   } else if (older && was.clean) targeted = scope?.(found.sha, review?.body) || null;
   // The older head a clean verdict that does not hold here was posted for.
   const cleanAt = !held && older && was.clean ? found.sha : null;
+  const unread = v.clean && found ? seat(plain && !carried ? v.review?.body : review?.body, carried ?? head) : null;
+  if (unread) v = { clean: false, settle: true, seat: true, why: unread };
   return { plain, review, verdict, found, carried, range, targeted, cleanAt, v };
+}
+// Why a merge of the PR with `reviews`, at `head`, waits for a Codex seat, or null: `logins`' latest desk review,
+// at whichever of its commits, is clean and ran with none (verdictAtHead `v.seat`). `row`: §4 Clean review verdict.
+export function unseatedWhy(reviews, logins, head, row) {
+  if (!logins || !head) return null;
+  const { v } = verdictAtHead(reviews ?? [], logins, head, rowSet(row) ? row : DESK_REVIEW_CLEAN, () => true);
+  return v.seat ? v.why : null;
 }
 
 // Whether a review verdict posted on `from` still holds at `head`: `head` is reached from `from` by
@@ -740,7 +755,7 @@ export function buildPark(question, readPr, cfg) {
 // where that PR is green at its head with a clean review there: nothing but a merge holds it, so it is
 // no park. Its wording is not read: post-merge steps in it depend on the merge and never block it.
 // readPr() -> { state, number, head, checks }; cfg: { required, advisory, verdict(pr) -> { clean },
-// ready (§3 pr-ready, or `yes` with the batch's approval), merge (desk-env mergeGrant) }. Returns null
+// ready (§3 pr-ready, or `yes` with the batch's approval), merge (desk-env mergeGrant), repo (owner/name) }. Returns null
 // to leave the park as it is; { call: 'done', pr, head } where desk may undraft and merge it, so the
 // ticket is recorded done on that PR; { call: 'ask', act, pr, head, question } where a row keeps desk from
 // it, the merge question for the person naming that row, `act` its code (step-acts.mjs).
@@ -754,7 +769,7 @@ export function mergePark(cond, readPr, cfg) {
   const said = { pr: pr.number, head: pr.head };
   const off = [...(cfg.ready === 'yes' ? [] : [`config §3 pr-ready is "${cfg.ready ?? 'unset'}"`]), ...(cfg.merge?.by ? [] : [cfg.merge?.why ?? 'no merge grant was read'])];
   if (!off.length) return { call: 'done', ...said };
-  return { call: 'ask', act: cfg.ready === 'yes' ? 'merge' : 'undraft', ...said, question: `PR #${pr.number} is green at ${at} with a clean review, and desk does not merge it because ${off.join(', and ')}: undraft and merge it on GitHub, or set that row to yes with /desk-setup, and desk merges it; the ticket is then done` };
+  return { call: 'ask', act: cfg.ready === 'yes' ? 'merge' : 'undraft', ...said, question: `PR #${pr.number} is green at ${at} with a clean review, and desk does not merge it because ${off.join(', and ')}: undraft it, then merge it ${pinnedMerge(pr.number, cfg.repo, { head: pr.head })}, or set that row to yes with /desk-setup, and desk merges it; the ticket is then done` };
 }
 
 // A body with `_drag <file>_` cells left and a fenced ```evidence block, where §4 Evidence workflow
@@ -921,6 +936,9 @@ export function unknownSpell(was, n, head) {
   const ours = ['wait', 'person'].includes(was?.call) && was.pr === n && was.unknown_since;
   return ours && (was.sha === head || was.unknown_repair) ? was : null;
 }
+// When undraft record `was` first read PR #n at `head` without a required check its workflow skips on a
+// draft, or null where it is not of that PR and head.
+const unlistedSince = (was, n, head) => (was?.pr === n && was.sha === head && was.unlisted_since) || null;
 // A redraft with its reason posted asks for a fix try, not a hold only the person releases.
 // `redrafts` are the PR's convert_to_draft events (personHold's), `posts` its conversation comments and
 // review bodies together (gh pr view --json comments,reviews: a comment's createdAt, a review's
@@ -993,7 +1011,8 @@ export function personHold(t, n, redrafts = []) {
 // its upload crashed on every try leave draft with it: cellCall `past`), conflictUnreviewed, conflictReviewed (§3
 // pr-conflict-unreviewed and -reviewed), untriggered(base, head, branch) -> gate.mjs untriggeredChecks's map
 // for a required check that never reported, stale(base, head, branch, baseHead) -> staleTriggers's
-// { behind, reopen } for one the pass's base sync or reopen starts, runOf(runId), cancels(name) and now
+// { behind, reopen } for one the pass's base sync or reopen starts, draftSkips(head, names) -> those of
+// the required checks named that the workflows at head skip on a draft (gate.mjs draftSkips), onReady(head, check) (gate.mjs runsOnReady), runOf(runId), cancels(name) and now
 // for a check stuck pending (stuckCall), fault(check) -> gate.mjs runnerFault's why for a red check the
 // runner killed or lost, or null, rerunsOk(name), the reruns GitHub accepted at this head, and passAt,
 // the pass's ISO time, from which a head with no mergeability answer is aged, and updateBranch (§3
@@ -1006,7 +1025,10 @@ export function undraftCall(t, pr, cfg) {
   const waits = runnerChecks(pr.checks, cfg, pr.head);
   const call = draftCall(t, pr, cfg, waits);
   const cls = call?.call === 'person' ? classHolding(t, pr, cfg) : null;
-  const c = cls ? { ...call, held_by: cls } : call;
+  // Kept past the wait's end too, so a head whose checks never list waits once, not again every limit.
+  const since = unlistedSince(t.undraft, pr.number, pr.head);
+  const keep = call && call.call !== 'ready' && since ? { unlisted_since: since } : {};
+  const c = call ? { ...call, ...(cls ? { held_by: cls } : {}), ...keep } : call;
   if (!c || !waits.off.size) return c;
   const others = new Set(latestPerCheck(pr.checks ?? []).filter((x) => !waits.aside.has(x)).map((x) => x.name));
   const untested = [...new Set([...waits.aside].map((x) => x.name))].filter((name) => !others.has(name));
@@ -1126,6 +1148,18 @@ function draftCall(t, pr, cfg, { off, idle, aside }) {
   }
   // Checks a workflow skips on a draft never go green there, so only an undraft runs them.
   const skipped = gate.state !== 'pass' && skippedOnly(pr.checks);
+  // GitHub lists a pushed head's checks only once it has made its runs, so a check whose workflow skips a
+  // draft may not be listed yet: the draft waits for it to read skipped, up to UNKNOWN_LIMIT_MS from when
+  // this head was first read without it, after which it is a check that never reported. Not where the
+  // listed ones read skipped: a skipped matrix job is listed once, unexpanded, and never as its legs.
+  if (gate.state === 'absent' && !skipped && !gate.failing.length && cfg.draftSkips) {
+    const absent = required.filter((x) => !checks.some((c) => c.name === x) && !gate.untriggered.includes(x));
+    const unlisted = absent.length ? cfg.draftSkips(pr.head, absent) : [];
+    const since = unlistedSince(t.undraft, n, pr.head) ?? cfg.passAt ?? null;
+    if (unlisted.length && !(since && cfg.passAt && Date.parse(cfg.passAt) - Date.parse(since) >= UNKNOWN_LIMIT_MS)) {
+      return { call: 'wait', why: `checks not listed yet at ${String(pr.head).slice(0, 12)}: ${unlisted.map((x) => `required check "${x}"`).join(', ')}, which CI skips on a draft; the next pass reads them live`, unlisted_since: since };
+    }
+  }
   // A red check is a code change for a fix worker, and a head with no verdict to read is a review for a
   // review worker: the pass sends them there (fix-tries.mjs), and to the person once no try is left.
   // Cancelled, timed-out or runner-ended checks are re-run and §4 Check builds ones built first (above
@@ -1183,6 +1217,7 @@ function draftCall(t, pr, cfg, { off, idle, aside }) {
     const state = codeRed.length ? gate.failing.filter((f) => (cfg.stateChecks ?? []).some((x) => x.name === f.name)) : [];
     return { ...notGreen, call: 'checks', failing: codeRed, ...(state.length ? { state } : {}) };
   }
+  if (v.seat) return { ...person('review', v.why, `review #${n} at its head with Codex`), call: 'review', seat: true };
   if (!v.clean && !v.settle) return { ...person('review', v.why, `review #${n} at its head`), call: 'review', ...(targeted ? { targeted } : {}) };
   if (!v.clean) return person('settle', v.why, `settle the findings or gaps on #${n}`);
   // Red on any other state check alone, a clean draft leaves draft as a green one does: the reviewer
@@ -1207,9 +1242,12 @@ function draftCall(t, pr, cfg, { off, idle, aside }) {
   // the undraft starts the run, and the merge driver waits for that run (gate.mjs evaluateGate's readyAt).
   if (skipped && cfg.perm !== 'yes') return { ...person('undraft', `${SKIPPED_ON_DRAFT}${cells}`, `undraft #${n}`), ...past };
   const read = plain ? v.verdict : verdict;
-  if (cfg.perm === 'yes') return withCarried({ call: 'ready', why: null, note: null, verdict: read, ...past });
+  // The merge driver waits on a check skipped on the draft only where marking it ready starts its run.
+  const drafted = checks.filter((c) => c.conclusion === 'skipped' && (skipped || required.includes(c.name)));
+  const why = drafted.some((c) => cfg.onReady?.(pr.head, c) ?? true) ? READY_STARTS_CI : null;
+  if (cfg.perm === 'yes') return withCarried({ call: 'ready', why, note: null, verdict: read, ...past });
   if (cfg.perm === 'ask' && cfg.approved) {
-    return withCarried({ call: 'ready', why: null, verdict: read, note: `- [${t.key}] undrafted #${n} at ${pr.head}: §3 ${cfg.permKey} is ask, batch approval given at Stage 3`, ...past });
+    return withCarried({ call: 'ready', why, verdict: read, note: `- [${t.key}] undrafted #${n} at ${pr.head}: §3 ${cfg.permKey} is ask, batch approval given at Stage 3`, ...past });
   }
   const state = waived ? `clean, red only on §4 Known flaky checks the merge driver waives (${[...new Set(codeRed.map((f) => f.name))].join(', ')})`
     : red ? `clean, red only on §4 State checks (${stateRed.join(', ')})` : 'clean and green';

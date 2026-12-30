@@ -36,6 +36,10 @@ finish its stage. It waits like any spawn while the
 batch budget is spent, and the report says so. A second stop in that session parks it, naming the
 budget and whether its worktree holds uncommitted work.
 
+An approved lane C ticket's worker (`intake.mjs admit --approved-lane-c`) has a budget of its own, $40
+a session, in place of the per-worker one. On Codex, which has no cap of its own, `codex-worker.mjs`
+prices the run as it goes and ends it there, parked with its changes left in the worktree.
+
 **Every park, hold and stall is timed by its cause** (`stuck-time.mjs`). Each pass records in the
 repo's `stuck-intervals.jsonl`, and in the ticket ledger where that lever is on, when a ticket was
 parked (its park kind and failure class) or kept waiting by a hold (usage, by which: the login's own
@@ -422,7 +426,7 @@ the pilot owns. An expired or revoked approval, a ticket that left its commit, o
 model or over its limit stops every new start until a person signs a new approval. Too many failures end the
 plan: only a new plan, approved in its turn, starts again. An attempt already running on the approved
 model finishes, an unknown cost keeps its whole reservation, and all of its work stays held.
-The pass starts a pilot of review repairs alone: a plan with `"activity": "repairs"`, on a Claude route that the
+The pass starts a pilot of review repairs alone: a plan with `"activity": "repairs"`, on a Claude or Codex route that the
 router policy's `activities.repairs` names, approved with the adapter `desk-worker`. That name contains nothing.
 Signing it accepts that an attempt runs with desk's ordinary worker permissions, since a repair pushes to its pull
 request. A named repair then starts on the plan's model and effort, given nine tenths of the plan's per-attempt
@@ -431,6 +435,12 @@ approval in force, a stop, or the limit reached, both start as usual, and the pa
 and its repair starts again. Its pull request goes through the same reviews, checks and merge gate as any other.
 An approval names the desk commit it was signed for, so installing another release holds new attempts until a
 person signs again. Routing shows the pairs finished, the pairs needed and what attempts have cost.
+A plan that names a Codex route is refused (`claude_report_missing`) until a trial with Claude on both sides has a
+finished report, whatever its verdict. The pass keeps each finished trial's report in the pilot's folder, as
+`reports/<plan digest>.json`. A Codex attempt needs config §3 `codex-review` at `yes`, a Codex subscription that codes with
+the plan's model, and the route at `medium` effort, the one a Codex worker runs at. It runs as a review fix-up: Codex
+edits the worktree, and the pass checks, commits and pushes its patch. One whose session log names another model, or none
+a minute after it starts, is stopped, and no new attempt starts until a person signs again. Its controls stay on Claude.
 `report [--json]` sets the pilot beside its matched controls and changes nothing: accepted heads per worker
 hour and per pound with every run and retry counted, rework, escaped defects, p95 lead time, utilisation and how
 much of the evidence is there. Costs and times come from each ticket's worker logs, from its trial start on. How
@@ -440,6 +450,25 @@ of the pass's, which is how escapes are given where nothing records them. A safe
 approval included), a pilot ticket that failed its gate, a missed threshold, too small a sample, a reservation
 not settled or anything not known makes the verdict `blocked`, with the way back from each. Its best verdict
 is `ready_for_decision`: widening a pilot is a person's decision.
+
+**Live routing lets the router choose the model of one repo's review repairs**, and is off until the person turns
+it on. They run `levers route <repo> repairs --cap-usd <n>` themselves, in a terminal in that repo's checkout. It
+is refused, saying why, unless the pilot report's verdict is `ready_for_decision`, and to any worker or Claude
+session. The approval is `model-router-live/approval.json`, beside the pilot's folder: one repo and one kind of
+work at a time. It approves only the two routes the pilot measured, the one that passed first. No lever turns it on.
+A Codex route is passed over unless the report kept for that plan is of a trial of it and passes.
+While it is on, a review repair starts on the first approved route that passes the router's checks and its own
+preflight, and waits where none does (`its route is held: live routing …`). Two repairs are outside it: one
+whose files may be sensitive starts as before, unless the router's settings let an approved route take it, and
+one sent to its pull request's running cloud session starts no session at all, which the pass says.
+A session that names another model is stopped, and that route is not chosen again under the approval. Every start
+is one `start` line in `model-router-live/paid/ledger.jsonl`; a start it chose is no evidence for a lever. A session
+cut short is not resumed: its repair starts again.
+It turns itself off, and says so in the pass's report, once the plan's abort count of failed starts or of unknown
+costs is reached, `<n>` dollars are spent (each preflight's cost included, whether or not its session started), or
+the pilot it rests on is stopped for safety. `levers route <repo> off`
+does the same by hand. From the next pass new repairs start on the configured model, and running workers finish.
+`levers route <repo> status` says how it stands.
 
 **The effort each worker session runs at is config §3b "Worker effort"** (`desk-env effort <start>`
 prints it), read only with the `effort` lever on (config §3b "Phase 0 levers"). Off, no `--effort` is

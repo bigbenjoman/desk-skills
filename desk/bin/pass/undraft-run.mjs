@@ -22,14 +22,19 @@ import {
   cachedJob,
   jobsCache,
 } from '../gate.mjs';
-import { MISMATCH_WORDS } from '../health.mjs';
+import {
+  MISMATCH_WORDS,
+  RUNNER_HOLD_MS,
+} from '../health.mjs';
 import { isProgress } from '../intake.mjs';
 import {
-  prepareCheckout,
-  readsRunning,
+  bringCheckout,
+  checkoutBusy,
 } from '../live-read.mjs';
 import {
   lowered,
+  missingRunners,
+  recordedWait,
   runnerWait,
   selfHosted,
 } from '../offline-runners.mjs';
@@ -186,6 +191,28 @@ export function evidenceFixState(ctx, key) {
   if (ctx.onJira && ctx.E.ticketKind(key).kind === 'tracker') { try { return { st: ctx.clearsRead.ticket(key) === 'done' ? 'done' : 'lost' }; } catch { return { st: 'open' }; } }
   return { st: 'lost' };
 }
+// Creates one Bug through desk-jira's gate, sized S: { ok: true, key }, or { ok: false, key, why } where the
+// create failed, `key` the ticket it made all the same, or null. Its body goes in one file per `id` in
+// `dir`, rewritten on each try and removed once filed, so refused tries leave one file, not one a pass.
+export function createBug(ctx, { summary, body, dir, id }) {
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `fix-${createHash('sha1').update(id).digest('hex').slice(0, 8)}.md`);
+  // The size goes in the §4 Size field, or the body's first line where there is none.
+  const sized = ctx.E.jiraSized(body, 'S');
+  writeFileSync(file, sized.body);
+  // desk-jira sends a body only from inside $DESK_STATE (or the repo or a temp dir).
+  const r = ctx.shOut('desk-jira', ['create', 'Bug', summary, file, ...sized.args], { env: { ...process.env, DESK_STATE: ctx.state } });
+  const key = ctx.E.createdJiraKey(r.out);
+  if (!r.ok || !key) {
+    // Every line it printed (a lint refusal's findings sit above its last line), and the body
+    // file it was given wherever those lines do not name it (a Jira field error does not).
+    const said = r.out.split('\n').map((l) => l.trim()).filter(Boolean).join(' / ');
+    const quoted = said.length > 600 ? `${cutText(said, 600)}…` : said;
+    return { ok: false, key, why: `desk-jira create was refused (${quoted})${quoted.includes(file) ? '' : `; its body is ${file}`}` };
+  }
+  try { unlinkSync(file); } catch { /* already gone */ }
+  return { ok: true, key };
+}
 // Files the fix for one failure (desk-jira's gate, §3 jira-create; with no tracker, a ticket file) and
 // admits it: { fix, why } (why: it was filed but not admitted), or { why } when nothing was filed.
 export function fileEvidenceFix(ctx, g) {
@@ -197,24 +224,9 @@ export function fileEvidenceFix(ctx, g) {
   if (ctx.onJira) {
     const grant = E.permission('jira-create');
     if (grant !== 'yes') return { why: `filing it needs config §3 ${E.permissionKey('jira-create')} to be "yes" (it is "${grant}")` };
-    mkdirSync(ctx.EVIDENCE_DIR, { recursive: true });
-    // One body file per failure, rewritten on each try and removed once filed, so refused tries
-    // leave one file, not one a pass.
-    const file = join(ctx.EVIDENCE_DIR, `fix-${createHash('sha1').update(g.key).digest('hex').slice(0, 8)}.md`);
-    // A workflow fix is small: S, in the §4 Size field, or the body's first line where there is none.
-    const sized = E.jiraSized(body, 'S');
-    writeFileSync(file, sized.body);
-    // desk-jira sends a body only from inside $DESK_STATE (or the repo or a temp dir).
-    const r = ctx.shOut('desk-jira', ['create', 'Bug', summary, file, ...sized.args], { env: { ...process.env, DESK_STATE: ctx.state } });
-    fix = E.createdJiraKey(r.out);
-    if (!r.ok || !fix) {
-      // Every line it printed (a lint refusal's findings sit above its last line), and the body
-      // file it was given wherever those lines do not name it (a Jira field error does not).
-      const said = r.out.split('\n').map((l) => l.trim()).filter(Boolean).join(' / ');
-      const quoted = said.length > 600 ? `${cutText(said, 600)}…` : said;
-      return { why: `desk-jira create was refused (${quoted})${quoted.includes(file) ? '' : `; its body is ${file}`}` };
-    }
-    try { unlinkSync(file); } catch { /* already gone */ }
+    const made = createBug(ctx, { summary, body, dir: ctx.EVIDENCE_DIR, id: g.key });
+    if (!made.ok) return { why: made.why };
+    fix = made.key;
   } else {
     fix = `evidence-fix-${id}`;
     mkdirSync(join(ctx.state, 'tickets'), { recursive: true });
@@ -235,18 +247,18 @@ export function admitFix(ctx, key) {
 // earlier build of the PR runs in that.
 export function buildBusy(ctx, n) {
   if (anyRunning(ctx.BUILD_DIR, `${n}-`)) return `its build at an earlier head has finished`;
-  if (!ctx.readCheckout && (readsRunning(ctx.READ_DIR) || anyRunning(ctx.BUILD_DIR))) return `the live read or check build still running in the pass's checkout ${ctx.READ_CHECKOUT} has finished`;
+  if (checkoutBusy(ctx)) return `the live read or check build still running in the pass's checkout ${ctx.READ_CHECKOUT} has finished`;
   return null;
 }
 // The two checkouts PR n's build at head needs: the pass's checkout of origin's default branch,
 // brought there (once a pass), and the PR's own, TREE_DIR/<n>, reset to the head. { base (the
 // default branch's commit), tree } or { why }.
 export function buildDir(ctx, t, n, head) {
-  ctx.readCheckout ??= prepareCheckout(ctx.READ_CHECKOUT, { origin: ctx.originUrl(), branch: ctx.READ_BRANCH });
-  if (!ctx.readCheckout.ok) return { why: `the pass's checkout could not be brought to origin's ${ctx.READ_BRANCH}: ${ctx.readCheckout.why}` };
+  const from = bringCheckout(ctx);
+  if (!from.sha) return { why: from.why };
   const tree = join(ctx.TREE_DIR, String(n));
   const made = prepareTree(tree, { origin: ctx.originUrl(), seed: ctx.READ_CHECKOUT, head, branch: t.branch, base: ctx.READ_BRANCH });
-  return made.ok ? { base: ctx.readCheckout.sha, tree } : { why: `a clean checkout of its head could not be made: ${made.why}` };
+  return made.ok ? { base: from.sha, tree } : { why: `a clean checkout of its head could not be made: ${made.why}` };
 }
 // A check build that succeeded: its checks' runs re-run with --failed, once per head. Not rerun.sh,
 // whose cap and cooldown are for flaky runs: these were red for want of the build.
@@ -299,7 +311,8 @@ export function cancelStuck(ctx, t, n, head, c, rec) {
 
 // Whether check `c`'s job waits on an offline self-hosted runner (offline-runners.mjs runnerWait): its job
 // from the gate's own cache, read again where that was kept before the check ended (its runner may have
-// taken it since), and the repo's runners read once a pass, only for a self-hosted job.
+// taken it since), and the repo's runners read once a pass, only for a self-hosted job. Where they cannot
+// be read, the runners the health check last found missing answer (recordedWait).
 export function checkRunnerWait(ctx, c) {
   const read = (args) => { const r = ctx.shOut('gh', args); if (!r.ok) throw new Error(r.out); return r.out; };
   const jobs = jobsCache(ctx.E.cacheDir);
@@ -307,9 +320,10 @@ export function checkRunnerWait(ctx, c) {
   if (job && c.status === 'completed' && job.status !== 'completed') job = cachedJob({ get: () => undefined, set: (k, v) => jobs.set(k, v) }, ctx.GH_REPO, c.jobId, read);
   jobs.save();
   if (!job || !selfHosted(lowered(job.labels))) return null;
-  return runnerWait(job, ctx.cached('runners', () => {
+  const runners = ctx.cached('runners', () => {
     try { return JSON.parse(read(['api', `repos/${ctx.GH_REPO}/actions/runners?per_page=100`])).runners.map((r) => ({ status: r.status, labels: lowered(r.labels) })); } catch { return null; }
-  }));
+  });
+  return runners ? runnerWait(job, runners) : recordedWait(job, missingRunners(ctx.state, { maxAgeMs: RUNNER_HOLD_MS }));
 }
 // The reruns and cancels tried for `checks` at PR n's head, taken out of the driver's record.
 export function forgetTries(ctx, n, head, checks) {

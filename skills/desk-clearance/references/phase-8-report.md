@@ -40,6 +40,9 @@ NEEDS YOU    <one line each, or the exact words "nothing needed from you">
 CI           <as of <sha>: PRs with a required check pending, or an advisory check red>
 ```
 
+- **A HELD or READY line gives the merge command**, `node ~/.claude/desk/bin/gate.mjs may-arm <n> --merge && gh pr merge <n>
+  --<§4 Merge method> --match-head-commit <sha>`, never "merge it on GitHub". Run its `may-arm` half first: where it refuses,
+  the line says why (its clean review ran with no Codex seat) and asks for that review, not the merge.
 - **"Nothing needed from you" is said explicitly** when true. Its absence reads as an omission.
 - **Never report a PR green while a required check is pending.** Give CI as of a named SHA, and
   **name every red advisory check** — the GitHub UI draws a red cross for those, so silence reads

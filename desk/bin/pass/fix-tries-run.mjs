@@ -8,6 +8,7 @@ import { driverHolds } from '../base-reads.mjs';
 import { readTriage } from '../batch-state.mjs';
 import { listBatches } from '../batches.mjs';
 import { buildRecord } from '../check-build.mjs';
+import { seatWait } from '../codex-login.mjs';
 import { onUnlessOff } from '../config-schema.mjs';
 import { askCategoryIn } from '../decisions.mjs';
 import {
@@ -53,7 +54,7 @@ import {
   humanReviewed,
   verdictReadAt,
 } from '../undraft.mjs';
-import { tryLabel } from './fix-tries.mjs';
+import { decideConflictNow, tryLabel } from './fix-tries.mjs';
 import {
   cloudHead,
   conflictFilesIn,
@@ -73,7 +74,7 @@ import { join } from 'node:path';
 
 // The files a PR conflicts on, as git works them out against the base; null when it cannot. The
 // merged tree, its conflicting files written with diff3 markers whatever the host's git config, is
-// kept by branch (CONFLICT_TREES) for importOnlyIn.
+// kept by branch with those files (CONFLICT_TREES) for fix-tries-step.mjs importOnlyIn and the conflict_now step.
 export function conflictFiles(ctx, branch) {
   if (!branch) return null;
   if (!ctx.shOut('git', ['-C', ctx.main, 'fetch', '-q', 'origin', ctx.DEFAULT_BRANCH, branch]).ok) return null;
@@ -81,8 +82,20 @@ export function conflictFiles(ctx, branch) {
   try { o = execFileSync('git', ['-C', ctx.main, '-c', 'merge.conflictStyle=diff3', 'merge-tree', '--write-tree', '--name-only', '--no-messages', `origin/${ctx.DEFAULT_BRANCH}`, `origin/${branch}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); }
   catch (e) { o = e.status === 1 ? String(e.stdout ?? '') : null; }
   const files = conflictFilesIn(o);
-  if (files) ctx.CONFLICT_TREES.set(branch, o.split('\n')[0].trim());
+  if (files) ctx.CONFLICT_TREES.set(branch, { tree: o.split('\n')[0].trim(), files });
   return files;
+}
+// The step runSteps (run-phase.mjs) runs to keep the files each PR conflicts on now, for desk-q and its
+// audit (decideConflictNow). `queue()` reads the queue as it stands, and `handlers` and `report` are the
+// pass's. A branch is read again only where no step before this one read it this pass.
+export function conflictNowStep(ctx, { queue, handlers, report }) {
+  return {
+    name: 'conflicting files',
+    snapshot: () => ({ tickets: Object.values(queue().tickets), dry: ctx.dry }),
+    decide: decideConflictNow,
+    handlers: { ...handlers, 'conflict-files': (a) => ctx.CONFLICT_TREES.get(a.branch)?.files ?? conflictFiles(ctx, a.branch) },
+    report,
+  };
 }
 // Whether anyone but the user's own handle, and not a bot, has reviewed or commented on PR n: the line
 // between §3 pr-conflict-unreviewed and pr-conflict-reviewed, read as a draft's is (undraft.mjs). Unread,
@@ -190,6 +203,7 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
       return r && owed ? { ...r, owed: true } : r;
     },
     posted: (payload) => recordPosted(ctx, t, s, payload),
+    seatWait: () => seatWait(s.head),
   };
 }
 // The repo's named batches that still exist, or null where they cannot be listed.
@@ -381,8 +395,9 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
     ctx.sayWait(stepCause(ctx, now, c), `${t.key}: STUCK — PR #${n}: ${c.why}`);
     return;
   }
-  // A relist try answers the review already at the head, so it waits for no change there.
-  if (c.call === 'requeue' && c.fix?.kind === 'rereview' && !c.fix.relist && heldRound(ctx, t, n, status ?? t.pr_status)) return;
+  // A relist try answers the review already at the head, and a seat try is for the Codex seat the last one ended
+  // without (REVIEW_TRIES_PER_HEAD of them at most), so neither waits for a change there.
+  if (c.call === 'requeue' && c.fix?.kind === 'rereview' && !c.fix.relist && !c.fix.seat && heldRound(ctx, t, n, status ?? t.pr_status)) return;
   // While the disk or /tmp is full (hostFullNow) no fix try is written, so none is spent or started: the
   // PR is named in the step's one line, and the next pass with space back decides it afresh.
   const full = ctx.hostFullNow();
@@ -426,7 +441,7 @@ export function sendFixTry(t, f, { at, set, requeue, fields = {} }) {
     set(`fix=${prevFix ? JSON.stringify(prevFix) : 'null'}`, ...pairs.map(([k]) => `${k}=${t[k] ?? 'null'}`));
     return no;
   }
-  const flags = Object.fromEntries(['extra', 'red', 'ready', 'fresh', 'relist'].filter((k) => f[k]).map((k) => [k, true]));
+  const flags = Object.fromEntries(['extra', 'red', 'ready', 'fresh', 'relist', 'seat'].filter((k) => f[k]).map((k) => [k, true]));
   set(`fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...fixTryQuote(f), ...flags, ...(f.class ? { class: f.class } : {}), at }])}`, 'stuck=null');
   return null;
 }

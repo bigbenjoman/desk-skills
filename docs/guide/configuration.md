@@ -199,6 +199,14 @@ no model, a Fable model) makes the review wait: desk reviews the PR on no other 
 call that reports another model than the one asked for, or none, counts as failed. The verdict
 records the reviewer's vendor, so a Claude reviewer's verdict reads `same-vendor`.
 
+Where a Codex login drops the model config §3b Codex review names, the review's Codex calls run on another
+the login serves: the row's Recommended model, else one of the same family, else the other role's, else the
+catalog's first. The verdict names the swap, and needs-you lists it once so you can set the row. Where none
+can stand in, or Codex did not read the diff for any other reason, a clean review does not merge its PR
+while §3 `codex-review` is `yes` and the reviews subscription is a Codex one: the pass sends the head for
+review again once a Codex model can run, at most twice, and then it is yours.
+`AUTOPILOT_ALLOW_NO_CODEX=1` accepts such reviews.
+
 The next worker a pass starts for a repo runs on its coding subscription: a Claude login, or, on an
 OpenCode Go subscription, claude on OpenCode's endpoint with that subscription's model and its own key
 file, behind the proxy that alone reads the key. The model needs a bench result, not a pass of the

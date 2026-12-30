@@ -22,6 +22,7 @@ import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { cutText } from './cut-text.mjs';
 import { isMain } from './is-main.mjs';
+import { codexFamily } from './codex-catalog.mjs';
 import * as E from './desk-env.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
 import { logFile } from './lever-log.mjs';
@@ -143,7 +144,7 @@ export function codexRefusal(lever, value, slug, root = E.deskConfigRoot()) {
 
 // Whether judge `name` is the model `side` ran on, by its id, a shorter form of it or its family: `opus` of
 // claude-opus-5-6, `astra` of gpt-6.2-astra.
-const familyOf = (name) => modelFamily(name) ?? /^(?:gpt-[\d.]+-)?([a-z]+)/.exec(name)?.[1] ?? null;
+const familyOf = (name) => modelFamily(name) ?? codexFamily(name) ?? /^[a-z]+/.exec(name)?.[0] ?? null;
 function sameModel(name, side) {
   const model = String(side.model).toLowerCase();
   const family = familyOf(name);

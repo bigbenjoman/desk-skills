@@ -83,7 +83,7 @@ const LINES = {
   'pass/fix-tries.mjs': [['OUTAGE — ', BASE], ["if (line) yield waitOn(null, 'step', line)", BASE]],
   'pass/pr-unread.mjs': [['PR UNREAD — ', MACHINE]],
   'pass/promotion-pr.mjs': [
-    ['was closed without merging', BASE], ['stays draft: ${step.why}', BASE], ['has a clean review at its head, but config', BASE], ['stays draft: ${why}. Review it yourself', BASE], ['is back in draft', BASE], ['but no merge driver merges it', BASE],
+    ['was closed without merging', BASE], ['stays draft: ${step.why}', BASE], ['has a clean review at its head, but config', BASE], [': ${why}. Review it yourself', BASE], ['is back in draft', BASE], ['but no merge driver merges it', BASE],
     ["waiting(s.approval ?? 'step'", HERE], ['no merge driver is running to merge it', BASE],
   ],
   'pass/reconcile.mjs': [['its worktree ${d.path} is kept', MACHINE], ["type: 'failed', key: t.key, cause: 'step'", QUEUE]],
@@ -136,7 +136,7 @@ const REPO = 'the repo\'s default branch or its production, which no ticket\'s a
 const ITEMS = {
   'needs-you-checkpoint.mjs': [['checkpointItem(', 'handed on by needs-you.mjs itemOf, through itemFor, its only caller']],
   'needs-you-draft.mjs': [['heldItem(', 'handed on by needs-you.mjs itemOf, through itemFor, its only caller']],
-  'needs-you-logins.mjs': [['signinItems(', MACHINE], ['trustItem(', MACHINE], ['loginOwnerItem(', MACHINE], ['codexCliItem(', MACHINE], ['codexRefusedItem(', MACHINE], ['triageRouteItem(', MACHINE], ['admissionPairItem(', MACHINE], ['routeHoldItem(', MACHINE],['codexStopItem(', MACHINE]],
+  'needs-you-logins.mjs': [['signinItems(', MACHINE], ['trustItem(', MACHINE], ['loginOwnerItem(', MACHINE], ['codexCliItem(', MACHINE], ['codexRefusedItem(', MACHINE], ['codexFallbackItem(', MACHINE],['triageRouteItem(', MACHINE], ['admissionPairItem(', MACHINE], ['routeHoldItem(', MACHINE],['codexStopItem(', MACHINE]],
   'needs-you-models.mjs': [['newModel(', 'for information: no step'], ['scoresDue(', MACHINE]],
   'needs-you-outage.mjs': [['outageHoldItems(', MACHINE]],
   'needs-you-promotion.mjs': [['promotionItems(', BASE], ['epicReviewItems(', BASE]],
@@ -171,6 +171,7 @@ const WORDS = {
   'pass/base-gate.mjs': [['Promotion PR #${g.pr} is ready for review', BATCH_PR]],
   'pass/causes.mjs': [['yoursText = ', HERE], ['(yours: its cause', HERE], ['a pass report line was said with the cause', HERE]],
   'pass/check-claims.mjs': [['${c.item} is yours again: ', ENDED], ["'are'} yours again: ", ENDED]],
+  'pass/follow-fixes.mjs': [['desk: a check that failed after its merge goes to a worker as a Bug', WORKER]],
   'pass/promotion-pr.mjs': [['no merge driver merges it', BATCH_PR]],
   'pass/reconcile.mjs': [['|yours`, key: t.key', 'an id, which nothing shows']],
   'pass/report.mjs': [['WAITING ON YOU:', TOTAL], ['waiting, nothing for you to do', TOTAL], ['item(s) need you', TOTAL], ["const urgent = id !== 'epic'", BATCH_PR], ['NOTIFY: nothing needs you', TOTAL], ['to archive its cloud PR', MACHINE]],

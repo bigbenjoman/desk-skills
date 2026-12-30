@@ -6,6 +6,7 @@
 // state from it at the call.
 import { setupOnly } from '../base-red.mjs';
 import { buildRecord } from '../check-build.mjs';
+import { seatWait } from '../codex-login.mjs';
 import { onUnlessOff } from '../config-schema.mjs';
 import { writeJsonAtomic } from '../dir-lock.mjs';
 import {
@@ -26,7 +27,11 @@ import {
   staleChecks,
 } from '../fix-tries.mjs';
 import * as GR from '../gate-reviewer.mjs';
-import { runnerFault } from '../gate.mjs';
+import {
+  draftSkips,
+  runnerFault,
+  runsOnReady,
+} from '../gate.mjs';
 import { childRenames } from '../migration-renames.mjs';
 import { runsAfter } from '../offline-runners.mjs';
 import {
@@ -173,7 +178,7 @@ export const UNDRAFT_HANDLERS = (ctx, undraftErrors) => ({
   'apply-fix': (a) => applyFix(ctx, a.t, a.pr, a.head, a.fix, { status: readyOrDraft(ctx).find((e) => e.t.key === a.key)?.s ?? null, undraft: a.undraft ?? null }),
   judge: ctx.judgeDispute,
   take: (a) => { const list = a.list === 'drafts' ? ctx.drafts : ctx.undrafted; list.splice(list.indexOf(a.entry), 1); },
-  'pr-view': (a) => (a.fresh ? ctx.UNREADS.next(a, (unread) => ctx.facts.liveReviews(a.pr, unread)) : ctx.facts.draft(a.pr, ctx.PR_TICK, (why) => ctx.UNREADS.note(a, why))),
+  'pr-view': (a) => (a.fresh ? ctx.UNREADS.next(a, (unread) => ctx.facts.liveReviews(a.pr, unread)) : ctx.facts.draft(a.pr, ctx.PR_TICK, (why) => ctx.UNREADS.note(a, why), { live: a.live === true })),
   'gate-hold': (a) => markGateHold(ctx, a.t, a.s, a.on),
   'pr-files': (a) => ctx.prFiles(a.pr, a.head),
   'conflict-files': (a) => conflictFiles(ctx, a.branch), 'base-at': (a) => ctx.baseReader.baseAtOf(a.head),
@@ -337,6 +342,7 @@ export function undraftDrafts(ctx, handlers) {
       causeOf: (t, w) => stepCause(ctx, t, w), gatedByReviewer: (s) => gatedByReviewer(ctx, s), reviewerMismatch: ctx.health.reviewer?.kind === 'mismatch', outage: ctx.outageHeld, outageRerun: ctx.outageRerun,
       reads: {
         untriggered: ctx.untriggeredOf, runOf: (id) => runOf(ctx, id), fault: (f) => faultOf(ctx, f), runnerWait: (c) => checkRunnerWait(ctx, c), runsAfter: (head, job, check, workflow) => runsAfter(job, check, workflow, ctx.workflowsAt(head)),
+        draftSkips: (head, names) => draftSkips(names, ctx.workflowsAt(head)), onReady: (head, c) => runsOnReady(c, ctx.workflowsAt(head)),
         // A reopen already made at this base head is not waited on again: the check is the person's then.
         stale: (base, head, branch, baseHead) => {
           let x;
@@ -344,7 +350,7 @@ export function undraftDrafts(ctx, handlers) {
           const again = baseHead && String(baseHead) === String(qNow.reopened_at ?? '');
           return { behind: x.behind, reopen: again ? {} : x.reopen };
         },
-        baseMoves: (t, head) => baseMoves(ctx, t, head), driver: ctx.driverReruns, built: (n, head) => buildRecord(ctx.BUILD_DIR, n, head), waived: ctx.waivedAt,
+        seatWait, baseMoves: (t, head) => baseMoves(ctx, t, head), driver: ctx.driverReruns, built: (n, head) => buildRecord(ctx.BUILD_DIR, n, head), waived: ctx.waivedAt,
         outside: (n, head, key) => scopeOutside(ctx, n, head, key), title: (key) => triageTitle(ctx, key), settled: ctx.settledOf,
         evidenceRun: (n, head) => evidenceRecord(ctx.EVIDENCE_DIR, n, head, ctx.viewRun), evidenceHold: (n) => evidenceHold(STATE, n),
         uploadHold: (n, t, shots) => uploadHold(STATE, n, ticketShotDir(t, STATE), shots),

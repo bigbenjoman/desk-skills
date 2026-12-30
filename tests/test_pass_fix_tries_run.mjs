@@ -10,6 +10,7 @@ import {
 } from '../desk/bin/fix-tries.mjs';
 import {
   applyFix,
+  conflictNowStep,
   fixReads,
   humanSeen,
   readFeedback,
@@ -20,6 +21,7 @@ import {
 } from '../desk/bin/pass/fix-tries-run.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { prUnreads } from '../desk/bin/pass/pr-unread.mjs';
+import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { scratch } from './scratch.mjs';
 import {
   mkdirSync,
@@ -92,6 +94,21 @@ t('DS-1799 fixReads gives fixCall the stale-base read', readsOf(readsCtx()).ctx.
     return readsOf(ctx).accepted();
   });
   t('DS-1961 AC5 accepted gaps that cannot be read count as none, and are noted with their reason', j(accepted), j([[], noted('HTTP 502')]));
+}
+
+// The conflicting files step uses what an earlier step of the pass read a branch in conflict on, and
+// reads git only for a branch none of them read.
+{
+  const step = (trees, dry = false) => {
+    const sets = [], sh = [], report = { failed: [] };
+    const ctx = { dry, main: T, DEFAULT_BRANCH: 'main', CONFLICT_TREES: new Map(trees), shOut: (cmd, args) => { sh.push([cmd, ...args].join(' ')); return { ok: false, out: '' }; } };
+    const own = ticket({ fix_tries: [{ try: 1, head: 'c'.repeat(40), kind: 'conflict' }], pr_status: { pr: 702, state: 'OPEN', head: HEAD, branch: 'task/K-2', mergeable: 'CONFLICTING', mergeState: 'DIRTY' } });
+    runSteps(conflictNowStep(ctx, { queue: () => ({ tickets: { 'K-2': own } }), handlers: { set: (a) => sets.push(a.fields) }, report }));
+    return [sets, sh.length, report.failed];
+  };
+  t('DS-2087 a branch already read this pass is not read again', j(step([['task/K-2', { tree: 'x', files: ['src/b.ts'] }]])), j([[[`conflict_now=${j({ pr: 702, head: HEAD, files: ['src/b.ts'] })}`]], 0, []]));
+  t('DS-2087 one no step read is read from git, and a failed read records nothing', j(step([])), j([[], 1, []]));
+  t('DS-2087 a dry run records nothing', j(step([['task/K-2', { tree: 'x', files: ['src/b.ts'] }]], true)), j([[], 0, []]));
 }
 
 // A PR's reviews that cannot be read say why, and reviews read say nothing.
@@ -349,6 +366,7 @@ t('DS-1799 fixReads gives fixCall the stale-base read', readsOf(readsCtx()).ctx.
   const on = round('on');
   const relist = fakeCtx({ rounds: 'on' });
   t('DS-2016 AC1 at on, a relist try answers the review already there, so it is not held', applyFix(relist.ctx, reviewed(), 702, HEAD, { call: 'requeue', fix: { ...again.fix, fresh: true, relist: true } }, { status: PS }), 'requeued');
+  t('DS-2107 AC2 nor is the second try for a Codex seat', applyFix(fakeCtx({ rounds: 'on' }).ctx, reviewed(), 702, HEAD, { call: 'requeue', fix: { ...again.fix, fresh: true, seat: true } }, { status: PS }), 'requeued');
   const wait = on.log.q.find((x) => String(x[2]).startsWith('round_wait='));
   t('DS-1834 AC2 at on, an unchanged round queues no try', j([on.r, on.log.run, on.log.q.some((x) => String(x[2]).startsWith('fix='))]), j([undefined, [], false]));
   t('DS-1834 AC2 it waits on nobody, naming the three things it watches', j(on.log.waits), j([['rerun', `K-2: PR #702 waits for a change before another review try at ${HEAD.slice(0, 12)}: ${ROUND_WATCH}; its last review try ended ${ENDED} and nothing has changed since`]]));

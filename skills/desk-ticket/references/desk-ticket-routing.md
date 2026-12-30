@@ -108,6 +108,10 @@ the user can say yes to, not in code:
 Write the resume file, then stop and wait. Once agreed, build in this session one stage at a time,
 each through Stages 3–9 as its own PR.
 
+**An autopilot worker whose briefing says its lane C ticket is approved has that agreement already**
+(`/desk-admit`'s `--approved-lane-c`): it does not stop here. It reproduces the bug, finds the cause,
+then fixes it, and parks only on a choice between fixes or evidence it cannot get.
+
 ## Lane D — design build
 
 When a design is the specification:

@@ -194,9 +194,15 @@ const status = (n, conclusion, fields = {}) => ({ pr: n, state: 'OPEN', isDraft:
   const { ctx } = fakeCtx({ sh: (cmd, args) => (args.includes('log') ? { ok: true, out: 'c1\tfix: a\tb' } : args.includes('show') ? { ok: true, out: '' } : null) });
   t('a branch\'s own commits keep their subject whole', j(fixCommits(ctx, 'task/A', 'x', 'y').map((x) => [x.commit, x.subject])), j([['c1', 'fix: a\tb']]));
   t('no branch reads no commits', fixCommits(ctx, null, 'x', 'y'), null);
-  t('a branch with no merged tree has no import-only conflict', j(importOnlyIn(ctx, 'task/A', ['a.mjs'])), j([]));
-  const tree = fakeCtx({ CONFLICT_TREES: new Map([['task/A', 'T']]), sh: (cmd, args) => ({ ok: true, out: args.at(-1) === 'T:a.mjs' ? "<<<<<<< a\nimport { a } from './a.mjs';\n=======\nimport { b } from './b.mjs';\n>>>>>>> b" : '<<<<<<< a\nlet x = 1;\n=======\nlet x = 2;\n>>>>>>> b' }) });
-  t('only a file whose conflicts are on import lines is one', j(importOnlyIn(tree.ctx, 'task/A', ['a.mjs', 'b.mjs'])), j(['a.mjs']));
+}
+
+// Which of a branch's conflicting files conflict on import lines only, read from its merged tree.
+{
+  const hunk = (a, b) => `<<<<<<< ours\n${a}\n||||||| base\n=======\n${b}\n>>>>>>> theirs\n`;
+  const blobs = { 'tree1:a.mjs': hunk("import { a } from './a.mjs';", "import { b } from './b.mjs';"), 'tree1:b.mjs': hunk('const a = 1;', 'const a = 2;') };
+  const { ctx } = fakeCtx({ CONFLICT_TREES: new Map([['task/A', { tree: 'tree1', files: [] }]]), sh: (cmd, args) => ({ ok: args.at(-1) in blobs, out: blobs[args.at(-1)] ?? '' }) });
+  t('only the file whose conflicts are all on imports is named, not one git will not show', j(importOnlyIn(ctx, 'task/A', ['a.mjs', 'b.mjs', 'gone.mjs'])), '["a.mjs"]');
+  t('a branch no step read names none', j(importOnlyIn(ctx, 'task/B', ['a.mjs'])), '[]');
 }
 
 // The criteria a ticket file's Decisions settle.

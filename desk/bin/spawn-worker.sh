@@ -25,6 +25,10 @@
 # caller's own.
 set -euo pipefail
 
+# A preflight refused before it makes any call says it cost nothing: an unknown cost is charged as one
+# (pass/router-trial-run.mjs chargeOf). Dropped once calls may be made, and by the exec of codex-worker.mjs, which says its own.
+[ -z "${AUTOPILOT_PREFLIGHT:-}" ] || trap 'echo "[preflight] cost=0 turns=0"' EXIT
+
 # Check the release beside this script before loading settings, probing or resuming. The arguments name
 # the ticket, whose queue row says which provider a later session of it runs on.
 export AUTOPILOT_MODEL="${AUTOPILOT_MODEL:-opus}"
@@ -249,8 +253,8 @@ ENV_RC=0; ENV_OUT="$(cd "$WT" && bash "$BIN/copy-env.sh" --existing 2>&1)" || EN
 # AUTOPILOT_ATTEMPT the pass's launch attempt this start is.
 CODEX_HOME_DIR=""
 CODEX_SUB=""
-# A Codex review model its login's catalog does not list refuses the spawn here, before any call, on
-# either runner and whatever the preflight lever skips (codex-catalog.mjs check, exit 78). Its line
+# A Codex review model its login's catalog does not list, with none there to stand in, refuses the spawn
+# here, before any call, on either runner and whatever the preflight lever skips (codex-catalog.mjs check, exit 78). Its line
 # otherwise joins the checks', a skipped preflight's and the Codex coding worker's preflight's too: ok,
 # or skipped where the catalog is unreadable and the seat runs at the login's own default model.
 CAT_LINES=""
@@ -260,7 +264,6 @@ if [ -n "${AUTOPILOT_PREFLIGHT:-}" ] && [ "$CODEX_PERM" = yes ] && [ -n "$HAVE_C
   CAT_LINES="$(cd "$WT" && node "$BIN/codex-catalog.mjs" check </dev/null 2>&1)" || CAT_RC=$?
   if [ "$CAT_RC" = 78 ]; then
     echo "[preflight] $TICKET"
-    echo "[preflight] cost=unknown turns=unknown"
     printf '%s\n' "$CAT_LINES"
     echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
     exit 1
@@ -411,6 +414,7 @@ $CHECKS_REST"
       echo "[preflight] skipped: $SKIP_WHY"
       [ -z "$CAT_LINES" ] || printf '%s\n' "$CAT_LINES"
       echo "[preflight] pass"
+      trap - EXIT
       exit 0
     fi
   fi
@@ -871,7 +875,7 @@ fi
 # its runner, and a Codex build's subscription, which its exit and stop rows are read against, and
 # AUTOPILOT_ESCALATE the escalation step a fix try started as, for the usage ledger. AUTOPILOT_TEXT_STEP
 # is set on a Stage 7 start whose model is the text model, and AUTOPILOT_ROUTER_TRIAL on one the router
-# trial started (pilot or control), so neither is evidence for the worker-model lever.
+# trial started (pilot or control) or live routing did (live), so none is evidence for the worker-model lever.
 RUNNER=claude
 [ -z "$CODEX_HOME_DIR" ] || RUNNER=codex
 node "$BIN/phase0-report.mjs" spawn-line --ticket "$TICKET" --session "$SID" --stage "$START" --model "${MODEL:-default}" \

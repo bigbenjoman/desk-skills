@@ -49,7 +49,7 @@ import { join } from 'node:path';
 // Of `files`, those whose conflicts on `branch`'s merged tree are on import lines only
 // (conflict-record.mjs importOnly). A file git will not show is not.
 export function importOnlyIn(ctx, branch, files) {
-  const tree = ctx.CONFLICT_TREES.get(branch);
+  const tree = ctx.CONFLICT_TREES.get(branch)?.tree;
   if (!tree) return [];
   return files.filter((f) => {
     const r = ctx.shOut('git', ['-C', ctx.main, 'cat-file', 'blob', `${tree}:${f}`]);

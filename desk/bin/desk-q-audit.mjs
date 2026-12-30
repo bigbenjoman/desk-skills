@@ -20,7 +20,7 @@
 //               (passes.jsonl `held_by`); skipped for a line from before the field
 //   finishing   no row reads finishing whose ticket has a fix try queued and not started
 //   conflict    a PR in conflict with both conflict tries made and none in flight shows as needs you
-//               (or stuck), its Queue row or its own screen naming a file its last conflict try recorded
+//               (or stuck), its Queue row or its own screen naming a file the last pass read it in conflict on
 //   cap         the last pass started no worker past the cap it recorded it ran under (`cap.effective`,
 //               from the §3b cap it read as it started), and the cap shown, on the Queue's header and
 //               on home's row, is not above that cap (where it ran under the config read now, else
@@ -289,7 +289,7 @@ const checks = {
   conflict: (v) => (v.spent ?? []).flatMap((x) => {
     const what = `${x.key}'s PR #${x.pr} is in conflict with no conflict tries left`;
     if (x.group !== 'needs') return [`${what}, but shows ${x.group}`];
-    if (!x.files.length) return [`${what}, and no conflict try recorded its files to name`];
+    if (!x.files.length) return [`${what}, and no pass recorded its conflicting files to name`];
     return x.files.some((f) => x.row?.includes(f)) ? [] : [`${what}, but neither its row nor its screen names its conflicting files (${x.files.join(', ')})`];
   }),
 

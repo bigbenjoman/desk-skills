@@ -7,9 +7,10 @@
 import * as E from './desk-env.mjs';
 import { prStatusOf } from './batch-state.mjs';
 import { NOBODY, prNeed } from './desk-q-model.mjs';
-import { RED_NOTE, mergeNote, noteOf, promotionNote } from './desk-q-merge-holds.mjs';
+import { RED_NOTE, mergeNote, noteOf, promotionNote, promotionSeat } from './desk-q-merge-holds.mjs';
 import { approvalOnly } from './feedback-options.mjs';
-import { epicReviewItems, ownerItems, promotionItems } from './needs-you-promotion.mjs';
+import { pinnedMerge } from './gate.mjs';
+import { epicReviewItems, ownerItems, ownerNext, promotionItems } from './needs-you-promotion.mjs';
 import { stallOf } from './pass/merge-stall.mjs';
 import { REVIEW_STEP, UNDRAFT_STEP, draftStep, epicKept, mergeIsNext } from './promotion-owner.mjs';
 import { stepAct } from './step-acts.mjs';
@@ -34,42 +35,50 @@ const VERBS = {
   spine: 'approve the specs of',
   setup: 'set the config row that holds',
 };
-const does = (act, label, why = null) => ({ action: `${VERBS[act]} ${label}${why ? `: ${why}` : ''}`, ...stepAct(act) });
-export const mergeAsk = (label) => does('merge', label);
+// How the person merges PR #`n` of repo `slug`: by the one command that refuses while Codex has not read its head,
+// as GitHub's own button never asks. A batch's own PR takes a merge commit (`method`).
+export const byCommand = (n, { slug, method = null }) => `, ${pinnedMerge(n, E.ghRepoOfSlug(slug), { method })}`;
+// The acts that end in the person's merge. `by` ({ slug, method }) is how they make it, null only for desk's own.
+const MERGES = ['merge', 'hold'];
+const does = (act, label, why = null, by = null) => ({ action: `${VERBS[act]} ${label}${by && MERGES.includes(act) ? byCommand(label.replace(/^.*#/, ''), by) : ''}${why ? `: ${why}` : ''}`, ...stepAct(act) });
+export const mergeAsk = (label, by = null) => does('merge', label, null, by);
 // The ask of a record that carries code `act`. One with no code known here (written before records carried
 // one, or a note nobody has named) is a step of its own, in the record's words.
-const byAct = (act, label, words, why = null) => (Object.hasOwn(VERBS, act ?? '') ? does(act, label, why)
+const byAct = (act, label, words, why, by) => (Object.hasOwn(VERBS, act ?? '') ? does(act, label, why, by)
   : { action: `settle ${label}${words ? `: ${words}` : ''}`, ...stepAct('look', label) });
 const find = (label, next) => ({ action: `find what holds ${label}: ${next}`, ...stepAct('look', label) });
 const onBase = (act, label, base) => ({ action: `${act === 'sync' ? 'sync' : 'add'} ${base ?? 'its base'} ${act === 'sync' ? 'for' : 'to the CI trigger of'} ${label}`, ...stepAct(act, base ?? 'one base') });
 const allowPush = (base, label) => ({ action: `allow the push of ${base} that ${label} waits on`, ...stepAct('base-push', base) });
-const byNote = (label, note) => { const n = noteOf(note); return byAct(n.act, label, n.text, n.text); };
+// A hold's note also says why the PR still owes a Codex read (`seat`), where it does.
+const byNote = (label, note, by, seat = null) => { const n = noteOf(note); return byAct(n.act, label, n.text, seat && n.act === 'hold' ? `${n.text}; ${seat}` : n.text, by); };
 
-// What open PR `label` of ticket `t` asks of the person, by desk-q's reason for it (desk-q-model.mjs prWhy):
-// { action, act, together }. A PR put off has no reason, and is a step of its own.
-export function prAsk(label, t, why) {
+// What open PR `label` of ticket `t` in repo `slug` asks of the person, by desk-q's reason for it
+// (desk-q-model.mjs prWhy): { action, act, together }. A PR put off has no reason, and is a step of its own.
+export function prAsk(label, t, why, slug) {
+  const by = { slug };
   // Held only by a missing approval, whichever way desk-q came to it.
   const approval = why && t ? approvalAsk(t, why) : null;
   if (approval && !approval.left.length) return does('approve', label);
   const u = why?.undraft, s = why?.stuck;
   switch (why?.code) {
-    case 'green': case 'running': return does('merge', label);
+    case 'seat': return does('review', label, why.seat);
+    case 'green': case 'running': return why.seat ? does('review', label, why.seat) : mergeAsk(label, by);
     case 'approval': return does('approve', label);
-    case 'hold': return does('hold', label);
+    case 'hold': return does('hold', label, why.seat ?? null, by);
     case 'held': case 'skipped': return does('undraft', label);
     case 'draft': if (!u) return does('review', label);
-      return u.act === 'trigger' ? onBase('trigger', label, prStatusOf(t)?.base) : byAct(u.act, label, u.action || u.why);
+      return u.act === 'trigger' ? onBase('trigger', label, prStatusOf(t)?.base) : byAct(u.act, label, u.action || u.why, null, by);
     case 'spine': return does('spine', label);
     case 'conflict': return does('conflict', label);
     // Its feedback only an approval's own words, the check that reads them is what is left to re-run.
-    case 'stuck': return byAct(s.checks.length || approvalOnly(t, s.why) ? 'checks' : s.act, label, s.why);
+    case 'stuck': return byAct(s.checks.length || approvalOnly(t, s.why) ? 'checks' : s.act, label, s.why, null, by);
     case 'red': case 'gate': return does('checks', label);
     case 'feedback': return does('feedback', label);
     case 'merge-ref': return does('push', label);
-    case 'blocked': return byNote(label, why.text);
+    case 'blocked': return byNote(label, why.text, by);
     case 'trigger': return onBase('trigger', label, why.base);
     case 'behind': return onBase('sync', label, why.base);
-    default: return byAct(null, label, null);
+    default: return byAct(null, label);
   }
 }
 
@@ -86,7 +95,8 @@ export function prWaits(b, t, label) {
 
 const desk = (label, what) => ({ by: 'desk', action: `clear ${label} (${what})` });
 const person = (ask) => ({ by: 'person', ...ask });
-const UNCONFIRMED = 'whether its merge went through', unconfirmed = (note) => noteOf(note)?.act === 'confirm';
+const SEAT_REVIEW = 'a review with a Codex seat';
+const UNCONFIRMED ='whether its merge went through', unconfirmed = (note) => noteOf(note)?.act === 'confirm';
 
 function ticketWaits(b, t, label) {
   const ps = prStatusOf(t);
@@ -100,6 +110,7 @@ function ticketWaits(b, t, label) {
     case 'base-push': return person(allowPush(m.base, label));
     case 'feedback': return desk(label, 'review feedback');
     case 'shadow': return desk(label, 'shadow review');
+    case 'seat': return desk(label, SEAT_REVIEW);
     case 'first-pr': return desk(label, `held in draft until ${m.first} merges`);
     default:
   }
@@ -113,25 +124,26 @@ function ticketWaits(b, t, label) {
 // (needs-you-promotion.mjs), and the driver's note as the pass tells it (pass/promotion-pr.mjs), which reads
 // none on a draft: the driver clears one only out of draft.
 function ownWaits(b, label) {
-  const { q } = b, p = q?.promotion ?? {}, r = { q, slug: b.repo };
+  const { q } = b, p = q?.promotion ?? {}, r = { q, slug: b.repo }, by = { slug: b.repo, method: 'merge' }, seat = promotionSeat(p);
   if (epicReviewItems(r).length) return person(does('settle', label, p.review_stuck.why));
   if (promotionItems(r).length) return person(does('checks', label, p.red.why));
   const o = p.owner?.pr === p.pr ? p.owner : null, draft = draftStep(o?.next), merges = !!o && mergeIsNext(o);
   // A red check's note is over once the driver reads the PR green, before its next look clears the note.
   const noted = promotionNote(p), note = draft || (merges && RED_NOTE.test(noted ?? '')) ? null : noted;
-  if (note) return unconfirmed(note) ? desk(label, UNCONFIRMED) : person(byNote(label, note));
+  if (note) return unconfirmed(note) ? desk(label, UNCONFIRMED) : person(byNote(label, note, by, seat));
   // Its gaps accepted, or a fresh review granted, one more review try is desk's (epicAcceptCall, epicFreshCall).
   if (p.review_stuck?.pr != null && p.review_stuck.pr === p.pr) return desk(label, 'one more review try');
+  if (!draft && seat) return desk(label, SEAT_REVIEW);
   // With no owner recorded (the row off, or no look yet) it is still the draft it was opened as, unless the
   // pass took it out.
   if ((draft || (!o && !p.ready_by_pass)) && q.feature !== true && !q.base_fix?.running) {
     const theirs = keptInDraft(b);
-    if (theirs) return person(does(theirs.act, label, theirs.why));
+    if (theirs) return person(does(theirs.act, label, seat ? `${theirs.why}; ${seat}` : theirs.why, by));
     if (!o && !mayUndraft(b.repo)) return person(does('undraft', label, `once ${REVIEW_STEP}`));
   }
   const base = q.base_push_ask && q.approved?.base_push !== true ? person(allowPush(q.base, label)) : q.base_sync_stuck ? person(onBase('sync', label, q.base)) : null;
   if (!o && base) return base;
-  if (!o || merges) return ownerItems(r).length ? person(find(label, o.next)) : null;
+  if (!o || merges) return ownerItems(r).length ? person(find(label, ownerNext(r, o))) : null;
   // Out of draft only where §3 lets desk take it there; a review try still running is desk's.
   if ((o.next === UNDRAFT_STEP || (o.next === REVIEW_STEP && !q.base_fix?.running)) && !mayUndraft(b.repo)) return person(does('undraft', label, o.next === REVIEW_STEP ? `once ${REVIEW_STEP}` : null));
   if (base) return base;
@@ -148,6 +160,6 @@ function keptInDraft({ q, repo }) {
 // PR `pr` of batch `b` recorded as a merge stall: clean and green, and desk gave up on the driver merging it.
 export function stallWaits(b, pr, label) {
   const m = Object.values(b?.q?.tickets ?? {}).map(stallOf).find((x) => x && Number(x.pr) === Number(pr));
-  return m ? person(does('merge', label, m.why)) : null;
+  return m ? person(does('merge', label, m.why, { slug: b.repo })) : null;
 }
 const mayUndraft = (repo) => { try { return E.repoClassPerm(repo, 'undraft') === 'yes'; } catch { return false; } };

@@ -278,7 +278,11 @@ How to turn what you find into rows:
   Say that a worker parks with its estimate beside the name (`gateway-chat (est £0.03)`), that the
   pass runs the call only within both caps and logs each one to the repo's spend log, and that a
   park with no estimate, or over either cap, comes to the user naming the estimate or the day's
-  spend.
+  spend. Ask too for each log or bucket the user reads after a merge (a nightly job's log, a bucket's
+  file list), as a script in the repo that only reads: a merged ticket's follow step may name such an
+  entry, and the pass then runs it once a day, for up to 14 days, and has a checker judge what it
+  printed. Say that adding the entry is the permission: no run asks again, and a paid entry is never
+  run for a follow step.
 - **Pre-merge steps.** Search the repo instructions and the workflows for a step a person must take
   before a PR can go green, that a check or a step in one tests ("apply the migration to staging
   before merging": a schema check run against the real staging database). Propose each for §4

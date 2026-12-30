@@ -187,6 +187,15 @@ const view = (conclusion) => ({
   t('a PR naming a renamed migration goes back, and leaves the list', j([sent, ctx.undrafted.length]), j([[['N', 'renames']], 0]));
 }
 
+// A draft waiting for its head's checks to be listed is read live, any other from the pass's own read.
+{
+  const asked = [];
+  const { ctx } = fakeCtx({ facts: { draft: (n, tick, note, how) => { asked.push([n, how.live]); return null; } } });
+  const on = UNDRAFT_HANDLERS(ctx, []);
+  on['pr-view']({ key: 'O', pr: 712 }); on['pr-view']({ key: 'O', pr: 712, live: true });
+  t('DS-2114 only a view asked for live is read live', j(asked), j([[712, false], [712, true]]));
+}
+
 // What the undraft step's actions record.
 {
   const FROM = 'c'.repeat(40), errors = [], read = [], shadow = [];
