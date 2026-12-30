@@ -818,11 +818,7 @@ import {
   decideResumeConflicts,
   tryLabel,
 } from './pass/fix-tries.mjs';
-import {
-  endedFault,
-  followRead,
-  gatesHeld,
-} from './pass/follow-read.mjs';
+import * as FR from './pass/follow-read.mjs';
 import {
   harvestRun,
   recordFollow as recordRun,
@@ -8610,9 +8606,9 @@ const FOLLOW_HANDLERS = {
     q('set', a.key, `follow_run=${JSON.stringify(run)}`);
     out.push(`${a.key} follow steps: ${a.report} started (pid ${run.pid}) for ${a.steps.length} step(s), and a follow-step checker starts once it has ended; its output is ${run.out}`);
   },
-  read: (a) => followRead(CTX, a),
+  read: (a) => FR.followRead(CTX, a),
   'report-ended': (a) => {
-    const why = endedFault(a.run);
+    const why = FR.endedFault(a.run);
     if (!why) FOLLOW_HANDLERS.start({ ...a, steps: a.run.steps, ran: a.run });
     else if (DRY) out.push(`${a.key} follow steps (dry run): would record its steps as not checked: ${why}`);
     else recordFollow(a, uncheckedReport(a.run, why));
@@ -8642,7 +8638,7 @@ function followSnapshot() {
   const qx = queue();
   return {
     tickets: qx.tickets, now: Date.now(), labels: E.personStepLabels(), out: followOut(qx), sessions: sessionsOn(headlessPerm), reads: readRow,
-    ...gatesHeld(Object.values(qx.tickets).filter((t) => followOnPending(t) && outAt(qx, t)), (t, s) => followGate(E.repoSlug(), qx, t, s)),
+    ...FR.gatesHeld(Object.values(qx.tickets).filter((t) => followOnPending(t) && outAt(qx, t)), (t, s) => followGate(E.repoSlug(), qx, t, s)),
   };
 }
 // First the conditions steps wait on (pass/follow-waits.mjs), so one that holds makes its step due below.
