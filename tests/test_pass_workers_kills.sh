@@ -406,4 +406,16 @@ check "#1420 a next pass recorded replaces the carried tick" '[ "$(tickat)" = no
 out=$(node "$B/pass.mjs" --next soon 2>&1); rc=$?
 check "DS-185 AC6 a --next that is not a time is refused" '[ $rc -ne 0 ] && grep -q "\-\-next wants +<seconds> or an ISO time" <<< "$out"'
 
+# ---- DS-2104 AC2, AC3: a fresh start of an approved lane C ticket has its own cap and a debugging brief;
+# one beside it with no approval has neither, so spawn-worker.sh reads the configured cap.
+export DESK_QUEUE="$T/queue-lc.json" DESK_AUTOPILOT_STATE="$T/state-lc"
+mkdir -p "$T/state-lc/logs"; q init lc; q set-batch concurrency=2
+q add LC-1; q set LC-1 state=triaged lane=B branch=fix/LC-1 'approved_lane_c={"by":"ben","at":"2026-12-29T00:00:00Z","line":"2026-12-29 Ben: Approved to run in the batch as lane C."}'
+q add LC-2; q set LC-2 state=triaged lane=B branch=fix/LC-2
+out=$(env -u AUTOPILOT_BUDGET_USD node "$B/pass.mjs" 2>&1)
+check "DS-2104 AC3 an approved lane C ticket's worker starts with a 40 USD cap, and a lane B one's with none of its own" \
+  'spawned_for LC-1 | grep -q " budget=40$" && spawned_for LC-2 | grep -q "^LC-2 " && ! spawned_for LC-2 | grep -q "budget="'
+check "DS-2104 AC2 its briefing has it reproduce the bug, find the cause and only then fix it, and the other's does not" \
+  'grep -q "^## This is an approved lane C ticket: find the cause before you fix it" "$T/state-lc/briefings/LC-1.md" && grep -q "^3. Only then fix it" "$T/state-lc/briefings/LC-1.md" && ! grep -q "approved lane C" "$T/state-lc/briefings/LC-2.md"'
+
 echo "pass: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

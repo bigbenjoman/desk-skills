@@ -394,6 +394,7 @@ export const SPLITS = [
       // the lever-off probe is codex-exec.mjs review, the finder's and refuter's own call, which never reads stdin
       ['DS-1935', '**Keep every codex call a single `codex`-prefixed command.**', 1],
       ['DS-1935', '- **No output at all**: the harness denied it', 1],
+      ['DS-2104', 'C needs an agreed plan or a product answer, and D a canvas', 1], // the person's approval of a lane C ticket is that agreement
     ],
   },
 ];

@@ -225,6 +225,35 @@ const spawnCtx = (state, extra = {}) => {
     j([['control', 'xhigh'], ['control', 'xhigh'], [null, null], [null, null]]));
 }
 
+// DS-2104: an approved lane C ticket's worker carries its own cap at every start here, and a debugging
+// brief; a resume after a budget stop gets that resume's own allowance.
+{
+  const approved_lane_c = { by: 'ben', at: '2026-12-29T00:00:00Z', line: '2026-12-29 Ben: Approved to run in the batch as lane C.' };
+  const caps = async (start, tk) => {
+    const { state, wt } = dirs();
+    const loginDir = join(T, 'login');
+    mkdirSync(loginDir, { recursive: true });
+    mkdirSync(join(state, 'handoffs'), { recursive: true });
+    writeFileSync(join(state, 'handoffs', 'DS-40.json'), j({ ticket: 'DS-40', criteria: ['AC1: it works'], lane: 'B', verification: ['suite passed'] }));
+    const { ctx, rec } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir } });
+    // AUTOPILOT_BUDGET_USD set where this suite runs is not the ticket's.
+    const was = process.env.AUTOPILOT_BUDGET_USD;
+    delete process.env.AUTOPILOT_BUDGET_USD;
+    await start(ctx, { key: 'DS-40', worktree: wt, branch: 'fix/DS-40', ...tk });
+    if (was !== undefined) process.env.AUTOPILOT_BUDGET_USD = was;
+    return rec.spawns.filter((s) => !s.args.includes('preflight')).map((s) => s.env.AUTOPILOT_BUDGET_USD ?? null);
+  };
+  const killed = { session_id: 'sid-old', model: 'opus', resume: 'killed', resumes: 0 };
+  const handoff = (ctx, tk) => spawnHandoff(ctx, { ...tk, handoff_stage: '4b' }, { vars: {}, row: 'login=null', line: '', login: { name: 'own' } });
+  t('DS-2104 AC3 a killed approved lane C worker resumes with its 40 USD cap', j(await caps(resumeKilled, { ...killed, approved_lane_c })), j(['40']));
+  t('DS-2104 AC3 one its cap stopped resumes with that resume\'s $5 alone', j(await caps(resumeKilled, { ...killed, resume: 'budget', approved_lane_c })), j(['5']));
+  t('DS-2104 AC3 its session after a handoff has the cap', j(await caps(handoff, { approved_lane_c })), j(['40']));
+  t('DS-2104 AC3 any other ticket\'s starts name no cap, so the configured one holds', j([await caps(resumeKilled, killed), await caps(handoff, {})]), j([[null], [null]]));
+  const { state, wt } = dirs();
+  const briefOf = (tk) => readFileSync(writeBrief(briefCtx(state), { key: 'DS-41', ...tk }, wt), 'utf8').includes('## This is an approved lane C ticket: find the cause before you fix it');
+  t('DS-2104 AC2 only an approved lane C ticket\'s briefing is the debugging one', j([briefOf({ approved_lane_c }), briefOf({})]), j([true, false]));
+}
+
 // Each way a resume ends logs its preflight as a resume's, so the log of the session it carries on is
 // never moved aside (worker-cost.mjs logPreflight).
 for (const [what, out, extra] of [

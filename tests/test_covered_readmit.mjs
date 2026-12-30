@@ -35,6 +35,15 @@ const refused = (key, why) => ({ ran: true, lines: [`not admitted ${key}: ${why}
   t('AC3 it is recorded, so it is acted on once', [coveredAnswers(S, NOW + 2), JSON.parse(readFileSync(join(S, READMIT_FILE), 'utf8')).done[id].admitted], [[], true]);
 }
 
+// DS-2104: a refused --approved-lane-c admit is made again with the flag; any other is not.
+{
+  const S = scratch('covered-readmit-');
+  for (const [key, opts] of [['DS-1', { approvedLaneC: true }], ['DS-2', {}]]) answerAsk(S, askCovered(S, key, over, NOW - 60_000, opts).id, { chose: 'build', at: NOW });
+  const admits = [];
+  await readmitCovered(S, { now: NOW + 1, admit: (k, opts) => { admits.push([k, opts.approvedLaneC]); return admitted(k); } });
+  t('DS-2104 the answer admits it with the flag its first admit carried', admits, [['DS-1', true], ['DS-2', false]]);
+}
+
 // narrow: admitted only once the ticket was edited after the answer.
 {
   const S = scratch('covered-readmit-');
