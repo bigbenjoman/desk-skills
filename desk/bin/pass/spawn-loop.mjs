@@ -38,10 +38,11 @@
 //              and `personUse`)
 //   pushed     pass/shared.mjs pushedCloud's read of a handoff or fix try that may run in a new cloud
 //              session from its pushed branch, or null (the §3b row off, or neither)
+//   trial      whether the router trial's plan names it (pass/router-trial-run.mjs trialNamed)
 //
 // Actions, beside the shared `set` and `report` ({ type, key, ... }; "->" is what the handler returns):
-//   pilot-gate {key}     -> what the model pilot's gate says of a ticket with `pilot: { activity }` set
-//                           (model-router-pilot.mjs pilotStart, with no launcher, so a simulation)
+//   router-trial {key}   -> how the router trial would start it (pass/router-trial-run.mjs trialOffer): `arm` pilot or
+//                           control, or null to start it as usual, `why` saying why; null with nothing to say
 //   file-budget {key}    -> true where a file it names is at its per-file budget, counting the tickets
 //                           running now, those started earlier this pass included (pass.mjs collidesWithRunning)
 //   fix-try-stale {key}  -> true where its fix try ended with no worker (pass.mjs fixTryStale)
@@ -78,7 +79,7 @@
 //                        kept where already set), or { ok: false, why } where that head could not be read
 //   cloud-archive-wait {key} -> what was recorded: its cloud PR's session recorded abandoned and on
 //                        needs-you's archive list, where it is not already
-//   start {key, how, pick?, setup?, place?}   start it: `how` is resume, checkpoint (a new session from an
+//   start {key, how, pick?, setup?, place?, trial?} start it (`trial` the router-trial answer): `how` is resume, checkpoint (a new session from an
 //                                             interrupted Codex build's checkpoint), handoff, cloud-handoff (a handoff
 //                                             in a new cloud session from its pushed branch), send (its fix
 //                                             try to its cloud session), cloud or local; a local one carries its
@@ -102,10 +103,6 @@ export function shippedDone(key, shipped) {
     line: `${key}: ${how}, outside its worker: recorded done, no worker spawned` };
 }
 
-// Why a ticket on the model pilot is held, from the gate's answer (model-router-pilot.mjs pilotStart), or none.
-const pilotLine = (key, gate) => `the model pilot started nothing and spent nothing: ${gate?.admitted ? `its gate would admit ${gate.route}, but desk cannot start a pilot yet`
-  : gate?.refusal ? `${gate.refusal.why} (${gate.refusal.type})` : 'its gate gave no answer'}. To work it as usual: queue.mjs set ${key} pilot=null, then queue.mjs requeue ${key}`;
-
 export function* decideSpawn(s) {
   const { t } = s;
   const key = t.key;
@@ -116,9 +113,6 @@ export function* decideSpawn(s) {
   if (t.fix && !t.fix.finished && (t.fix.escalate === 'fable' || t.fix.model != null)) {
     return yield { type: 'park-ask', key, line: 'Prohibited worker escalation. Keep the attempt for review.' };
   }
-  // A ticket asked onto the model pilot starts nothing here, on the pilot's route or on its ordinary one:
-  // the gate is only asked what it would say, and no live start of a pilot exists.
-  if (t.pilot != null) return yield { type: 'park-ask', key, act: 'requeue', line: pilotLine(key, yield { type: 'pilot-gate', key }) };
   // A resume asked of a Codex build (codex-attempt.mjs) waits with its reason, before any slot, login or
   // setup: a Codex session cannot be resumed, and neither another Codex build nor a Claude worker may
   // start on its worktree. One with a checkpoint (checkpoint.mjs) goes on to a new session from it, which
@@ -178,7 +172,10 @@ export function* decideSpawn(s) {
   // conflict try does, the person's use of the computer included (pass.mjs gives it its own slot).
   const conflictNew = s.cloudFix === 'new' && t.fix?.kind === 'conflict';
   const repair = isBaseRedRepair(t);
-  const able = startsInCloud(t) || s.cloudFix === 'new';
+  // A start on the router trial runs here, where its model is proved and its spending held; a try on a cloud PR is
+  // never one, as its session is not this computer's.
+  const trial = s.trial && !s.cloudFix && !s.resume && !s.handoff ? yield { type: 'router-trial', key } : null;
+  const able = !trial?.arm && (startsInCloud(t) || s.cloudFix === 'new');
   const cloudRoom = (s.cloudAttempts ?? 0) < (s.cloudSlots ?? 0);
   const localRoom = s.attempts < s.slots;
   const counted = s.cloudLimit != null && !s.cloudHeld;
@@ -191,7 +188,7 @@ export function* decideSpawn(s) {
   // (pass/shared.mjs pushedCloud): with no local slot free and a cloud session free, it runs in a new
   // cloud session from its pushed branch; otherwise it is placed as before, and the line says why it
   // stayed.
-  const pushed = s.pushed && !s.cloudFix && !able && !archiveHere ? s.pushed : null;
+  const pushed = s.pushed && !s.cloudFix && !able && !archiveHere && !trial?.arm ? s.pushed : null;
   if (pushed) {
     const count = counted ? cloudCount({ cloudRunning: s.cloudRunning, cloudLimit: s.cloudLimit, cloudAdjusted: !!s.cloudAdjusted }) : '';
     place = pushedPlace(pushed, { place, localRoom, cloudRoom, untrusted: s.cloudUntrusted ?? null, count, branch: t.branch ?? null });
@@ -300,11 +297,11 @@ export function* decideSpawn(s) {
     yield wait('rerun', 'held, the local database is not answering (health); it spawns on the first pass it answers');
     return yield { ...skip, why: DB_WHY };
   }
-  return yield* afterSetup(s, pick, yield { type: 'setup', key }, placed);
+  return yield* afterSetup(s, pick, yield { type: 'setup', key }, { place: placed, ...(trial ? { trial } : {}) });
 }
 
-// The verdict on a local ticket once its worktree setup has run.
-function* afterSetup(s, pick, setup, placed) {
+// The verdict on a local ticket once its worktree setup has run; `more` is what a start's carries besides.
+function* afterSetup(s, pick, setup, more) {
   const { t } = s;
   const key = t.key;
   const skip = { type: 'skip', key };
@@ -342,7 +339,7 @@ function* afterSetup(s, pick, setup, placed) {
   // Its design found nowhere, or no browser to render it: no worker starts to build from a guess.
   const designPark = [...setup.out.matchAll(/\[setup-worktree\] design-park=(.+)/g)].pop()?.[1]?.trim();
   if (designPark) return yield { type: 'park-ask', key, line: designPark, design: true };
-  return yield { type: 'start', key, how: 'local', pick, setup, place: placed };
+  return yield { type: 'start', key, how: 'local', pick, setup, ...more };
 }
 
 // The lines of setup-worktree.sh's output that say why it failed, else its tail.
