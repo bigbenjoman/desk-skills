@@ -230,13 +230,14 @@ export function twinAccount(provider, accounts, { keyFile, key }) {
   return null;
 }
 
-// The next attempt of a case's arm, or done where it completed, was refused or has no retry left.
+// The next attempt of a case's arm, or done where it completed, was refused or has no retry left. One recorded
+// `not_run`, whose session never started, keeps its number and uses up no retry.
 //   -> { done: true } | { done: false, attempt }
 export function nextAttempt(st, plan, kase, arm) {
   const prior = [...st.attempts.values()].filter((a) => a.reserve?.case === kase && a.reserve?.arm === arm);
   if (prior.some((a) => a.record?.status === 'completed' || a.settle?.refused)) return { done: true };
-  const attempt = prior.length + 1;
-  return attempt > 1 + plan.limits.retries ? { done: true } : { done: false, attempt };
+  const ran = prior.filter((a) => a.record?.status !== 'not_run').length;
+  return ran > plan.limits.retries ? { done: true } : { done: false, attempt: prior.length + 1 };
 }
 
 // Takes the next attempt of a case's arm and its reservation, the plan's per-attempt limit, against the

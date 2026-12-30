@@ -161,6 +161,13 @@ t('AC2 a candidate the snapshot did not read is excluded', eligibility(P.policy,
   t('with no subscriptions file, the caller\'s own login (CLAUDE_CONFIG_DIR) is read', claudeRouteLogin({ env: { CLAUDE_CONFIG_DIR: '/logins/own' }, call: picks(null) }).login.dir, '/logins/own');
   t('a subscription no login here is signed in to has no login', claudeRouteLogin({ call: picks(null, 'not signed in'), other: () => null }).missing, 'not signed in');
   t('DS-1993 AC1 the login is asked for as a call whose model is fixed', claudeRouteLogin({ call: ({ fixed }) => picks(work, fixed ? null : 'model not fixed')(), other: () => null }).login?.name, 'work');
+  // Asked of call-login.mjs itself, on a computer with no subscriptions file: the caller's own login, not a refusal.
+  const bare = scratch('model-router-bare-'), kept = [process.env.DESK_CONFIG, process.env.DESK_SUBSCRIPTIONS];
+  writeFileSync(join(bare, 'config.md'), '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/widgets` |\n');
+  Object.assign(process.env, { DESK_CONFIG: join(bare, 'config.md'), DESK_SUBSCRIPTIONS: join(bare, 'none.md') });
+  const real = claudeRouteLogin({ env: { CLAUDE_CONFIG_DIR: '/logins/own' } });
+  ['DESK_CONFIG', 'DESK_SUBSCRIPTIONS'].forEach((k, i) => { if (kept[i] === undefined) delete process.env[k]; else process.env[k] = kept[i]; });
+  t('DS-2083 AC1 the real pick of a login gives a Claude route one', `${real.login?.dir} ${real.missing ?? ''}`, '/logins/own ');
   const now = Date.now(), SOON = Math.round(now / 1000) + 3600;
   const usage = scratch('model-router-usage-');
   const line = (u) => `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: u, resetsAt: SOON }, seven_day: { utilization: 0.2, resetsAt: SOON } } } })}\n`;

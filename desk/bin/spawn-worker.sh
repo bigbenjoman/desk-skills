@@ -157,8 +157,8 @@ if ! EFFORT="$(node "$DESK_ENV_CLI" effort "$START" 2>/dev/null </dev/null)"; th
   exit 1
 fi
 # A start's own effort (AUTOPILOT_EFFORT: a Fable escalation try's, fix-tries.mjs escalationStep, or a
-# Stage 7 start's on the text-model lever's model) wins.
-case "${AUTOPILOT_EFFORT:-}" in low|medium|high|xhigh|max) EFFORT="$AUTOPILOT_EFFORT" ;; esac
+# Stage 7 start's on the text-model lever's model, or a router trial's, whose `default` passes none) wins.
+case "${AUTOPILOT_EFFORT:-}" in default|low|medium|high|xhigh|max) EFFORT="$AUTOPILOT_EFFORT" ;; esac
 EFFORT_ARGS=()
 [ "$EFFORT" != default ] && EFFORT_ARGS=(--effort "$EFFORT")
 
@@ -870,7 +870,8 @@ fi
 # AUTOPILOT_FINDER_FALLBACK the same for the finder-model lever's finders. The start names its attempt,
 # its runner, and a Codex build's subscription, which its exit and stop rows are read against, and
 # AUTOPILOT_ESCALATE the escalation step a fix try started as, for the usage ledger. AUTOPILOT_TEXT_STEP
-# is set on a Stage 7 start whose model is the text model, so it is no evidence for the worker-model lever.
+# is set on a Stage 7 start whose model is the text model, and AUTOPILOT_ROUTER_TRIAL on one the router
+# trial started (pilot or control), so neither is evidence for the worker-model lever.
 RUNNER=claude
 [ -z "$CODEX_HOME_DIR" ] || RUNNER=codex
 node "$BIN/phase0-report.mjs" spawn-line --ticket "$TICKET" --session "$SID" --stage "$START" --model "${MODEL:-default}" \
@@ -879,7 +880,7 @@ node "$BIN/phase0-report.mjs" spawn-line --ticket "$TICKET" --session "$SID" --s
   ${AUTOPILOT_MODEL_FALLBACK:+--model-fallback "$AUTOPILOT_MODEL_FALLBACK"} \
   ${AUTOPILOT_MODEL_FALLBACK_WHY:+--model-fallback-why "$AUTOPILOT_MODEL_FALLBACK_WHY"} \
   ${AUTOPILOT_FINDER_FALLBACK:+--finder-fallback "$AUTOPILOT_FINDER_FALLBACK"} \
-  ${AUTOPILOT_ESCALATE:+--escalate "$AUTOPILOT_ESCALATE"} --text-step "$([ -n "${AUTOPILOT_TEXT_STEP:-}" ] && echo yes || echo no)" \
+  ${AUTOPILOT_ROUTER_TRIAL:+--router-trial "$AUTOPILOT_ROUTER_TRIAL"} ${AUTOPILOT_ESCALATE:+--escalate "$AUTOPILOT_ESCALATE"} --text-step "$([ -n "${AUTOPILOT_TEXT_STEP:-}" ] && echo yes || echo no)" \
   --effort "$EFFORT" --log "$LOG" --system-bytes "$(printf '%s' "$SYSTEM" | wc -c | tr -d ' ')" --prompt-bytes "$(printf '%s' "$PROMPT" | wc -c | tr -d ' ')" \
   --agents-bytes "$(wc -c < "$AGENTS" 2>/dev/null | tr -d ' ')" \
   >> "$STATE/workers/$TICKET.runs.jsonl" 2>/dev/null || true

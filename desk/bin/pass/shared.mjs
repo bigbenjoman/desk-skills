@@ -169,6 +169,27 @@ export const foreignQuestion = (n, why) => `${foreignLead(n)}${why}. desk takes 
 // The one item for ticket `key`, Done in Jira while its PR #n is still open: nothing waiting on it closes.
 // The clears step and the reconcile step both say it in these words, so the pass says it once.
 export const openPrLine = (key, n, repo) => `${key} is Done in Jira, but its PR #${n} is still open, so nothing about it is closed: merge #${n}, ${pinnedMerge(n, repo)}, close it, or move ${key} out of Done`;
+// The waiting line for ticket `key`'s PR `s`, out of draft and green, where no merge driver merges it (`rows`
+// says why) and nothing else holds it. `whose` is whoseStep's answer; `sent` is the try this pass sent it, or
+// 'stuck' where its owed review could not be posted; `owed` is whether its head still owes a review.
+export function greenPrWait(key, s, { whose, sent = null, owed = false, feedbackFirst = true, rows, repo }) {
+  const taker = whose.who ?? 'you', merges = whose.who ? `${whose.who} merges it` : 'merge it yourself', pinned = pinnedMerge(s.pr, repo);
+  const held = `${key}: MERGE HELD — PR #${s.pr} is out of draft and green, but`;
+  // Changes requested are put to the person first, a try sent or not, and the line keeps whichever hold
+  // applies: they are told to merge only where no try was sent and no review is owed. A stuck owed review
+  // is said as its own hold.
+  if (feedbackFirst && s.reviewDecision === 'CHANGES_REQUESTED' && sent !== 'stuck') {
+    const then = sent ? `, and this pass sent it a ${sent} try: do not merge it yet; once that try is done, the pass puts it to ${taker} to merge`
+      : owed ? ', and a fix try pushed its head with no review of its own, and this pass read no clean review at it: do not merge it until a clean desk-review is posted at its head'
+        : `, and no merge driver merges it (${rows}): work the feedback first, then ${merges}, ${pinned}`;
+    return waitOn(key, whose, `${key}: CHANGES REQUESTED — PR #${s.pr} is out of draft and green, but changes are requested on it${then}`);
+  }
+  // A stuck owed review is the person's step; a try this pass sent moves on its own once it is done.
+  if (sent === 'stuck') return waitOn(key, whose, `${held} a fix try pushed its head with no review of its own, and no clean review could be posted at it: do not merge it until a clean desk-review is posted at its head`);
+  if (sent) return waitOn(key, 'handoff', `${held} this pass sent it a ${sent} try: do not merge it yet; once that try is done, the pass puts it to ${taker} to merge`);
+  if (owed) return waitOn(key, 'rerun', `${held} a fix try pushed its head with no review of its own, and this pass read no clean review at it: do not merge it until a clean desk-review is posted at its head`);
+  return waitOn(key, whose, `${key}: READY TO MERGE — PR #${s.pr} is out of draft and green, and no merge driver merges it (${rows}): ${merges}${feedbackFirst ? ' once no review thread is left unresolved' : ''}, ${pinned}`);
+}
 // A merged PR's merge commit as gh reads it (`mergeCommit`), or null where GitHub names none.
 export const mergeOid = (v) => (/^[0-9a-f]{40}$/.test(String(v?.mergeCommit?.oid ?? '')) ? v.mergeCommit.oid : null);
 

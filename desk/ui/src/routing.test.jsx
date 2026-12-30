@@ -333,6 +333,21 @@ describe('Routing & capacity', () => {
     await waitFor(() => expect(document.querySelector('[data-feed]').textContent).toMatch(/^Refresh failed on /));
   });
 
+  it('DS-2083 AC9 a live trial shows its finished pairs, those it needs and what it has spent, in one line', async () => {
+    const line = () => document.querySelector('[data-trial]')?.textContent ?? null;
+    const trial = { state: 'running', finished: 2, needed: 5, spent_usd: 6.4, limit_usd: 40 };
+    await show(snap([repo('desk', 'empty')]), { policy: { ...POLICY, trial } });
+    expect(line()).toBe('Router trial running · 2 of 5 pairs finished · $6.40 spent of $40.00');
+    cleanup(); client.clear();
+    await show(snap([repo('desk', 'empty')]), { policy: { ...POLICY, trial: { ...trial, state: 'stopped', finished: 0, needed: 1, spent_usd: 0, limit_usd: null } } });
+    expect(line()).toBe('Router trial stopped · 0 of 1 pair finished · $0.00 spent');
+    for (const none of [{ ...POLICY, trial: null }, POLICY]) {
+      cleanup(); client.clear();
+      await show(snap([repo('desk', 'empty')]), { policy: none });
+      expect(line()).toBeNull();
+    }
+  });
+
   it('with no policy and no record it says so, and the holds still show', async () => {
     await show(snap(incident()), { policy: { state: 'absent', rev: null, items: [], next: null }, decisions: json({ error: { code: 'x', message: 'The log is locked.' } }, 500) });
     expect(document.querySelector('[data-policy]').textContent).toBe('No shadow policy set · paid overflow off');

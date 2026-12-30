@@ -153,6 +153,9 @@ export function fixedClaude(args, env = process.env) {
   return { args: out, env: { ...kept, ...aliases }, model, models };
 }
 
+// The line a session ended for naming a model of another family leaves.
+export const UNAPPROVED_MODEL = 'Worker held: Claude reported an unapproved model';
+
 function main() {
   let call;
   try { call = fixedClaude(process.argv.slice(2)); }
@@ -190,7 +193,7 @@ function main() {
   child.on('close', (code) => {
     if (pending) inspect(pending);
     rmSync(dir, { recursive: true, force: true });
-    if (violation) console.error('Worker held: Claude reported an unapproved model');
+    if (violation) console.error(UNAPPROVED_MODEL);
     process.exitCode = violation ? 1 : code ?? 1;
   });
 }
