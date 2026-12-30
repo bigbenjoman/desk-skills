@@ -472,11 +472,12 @@ function* fixTry(t, p, s) {
   // reviewer has posted there since is still worked.
   if (c.call === 'stuck' && c.act === 'review') {
     const fb = yield { type: 'feedback', key: t.key, pr: n };
-    const theirs = fb && fb.head === p.head ? yield* gateVerdictCall(t, p, s, fb, reads) : null;
+    const theirs = fb && fb.head === p.head ? yield* openVerdictCall(t, p, s, fb, reads, settled) : null;
     c = theirs?.call ?? theirs?.passed ?? c;
+    if (c.call === 'stuck' && theirs?.wait) yield externalWait(t, p, theirs.wait);
   }
   // A review at the head the live read finds goes the review's own way in this pass, off that read.
-  c = yield* liveReviewHold(t, p, c, s, reads, (fb) => feedbackCall(t, p, s, ctx.waived, reads, settled, fb));
+  c = yield* liveReviewHold(t, p, c, s, reads, (fb) => feedbackCall(t, p, s, ctx.waived, reads, settled, fb), settled);
   // Waiting on an outside reviewer or a rerun leaves the person nothing to do, so an earlier stuck record goes.
   if (c.call === 'wait') {
     if ((c.external || c.answered || c.setup) && t.stuck && !s.dry) yield set(t.key, 'stuck=null');
@@ -660,7 +661,7 @@ function* heldTry(t, p, s) {
 // (`held`, `owed`) still goes, and so does one feedbackCall sent ahead of what only a person settles in
 // that verdict (`c.ahead`).
 // -> c, a wait, gateVerdictCall's call, or what `findings` answers.
-function* liveReviewHold(t, p, c, s, reads, findings) {
+function* liveReviewHold(t, p, c, s, reads, findings, settled = []) {
   if (c?.call !== 'requeue' || c.fix?.kind !== 'rereview') return c;
   const fb = yield { type: 'feedback', key: t.key, pr: p.pr, fresh: true };
   if (!fb) return { call: 'wait', why: 'its reviews could not be read live before a review try; the next pass tries again' };
@@ -680,9 +681,12 @@ function* liveReviewHold(t, p, c, s, reads, findings) {
   // Never a review try from the live read's own route: the head has its verdict. A relist try, for a
   // verdict whose review desk cannot read in full, still goes.
   if (rf && (rf.fix?.kind !== 'rereview' || rf.fix.relist)) return rf;
-  const theirs = c.fix.relist || c.fix.held || c.fix.owed ? null : yield* gateVerdictCall(t, p, s, fb, reads);
+  const theirs = c.fix.relist || c.fix.held || c.fix.owed ? null : yield* openVerdictCall(t, p, s, fb, reads, settled);
   const instead = theirs?.call ?? theirs?.passed;
-  if (instead && (instead.call === 'requeue' || !c.ahead)) return instead;
+  if (instead && (instead.call === 'requeue' || !c.ahead)) {
+    if (instead.call === 'stuck' && theirs.wait) yield externalWait(t, p, theirs.wait);
+    return instead;
+  }
   if (!posted) return c;
   return { call: 'wait', why: `a review verdict is posted at its head ${String(p.head).slice(0, 12)}, read live, so no review try goes out: that head is recorded as reviewed, and a check still red on it at the next pass goes to needs-you` };
 }
@@ -812,6 +816,25 @@ function* feedbackCall(t, p, s, waived, reads, settled = [], live = null) {
   const gates = quotable(t, p, s, fb);
   return quoteVerdicts(yield* feedbackRoute(t, p, s, fb, gates, waived, reads, settled), gates, reads.accepted, placesOn(s));
 }
+// What externalTry answers for the red checks an outside reviewer's review clears, off `fb`: undefined with none,
+// null while one is not read yet, or its call. Each read of that reviewer is reported (external-seen), so the pass
+// can tell it has stopped reviewing across the repo from one PR waiting on it (gate-reviewer.mjs).
+function* externalCall(t, p, s, fb, reads, settled = []) {
+  const seen = new Map();
+  const external = (login) => { if (!seen.has(login)) seen.set(login, externalReview(fb.payload, login)); return seen.get(login); };
+  // mergedOnly: git is read only for a review carried forward with a reply after it (carriedAnswered).
+  const ext = externalTry(t, p, { ...s.gate, stateChecks: s.stateChecks, external, clean: s.clean ?? null, gapPlaces: placesOn(s), personGaps: gapsArePersons(s), resolvedNow: settled, mergedOnly: (from) => !!reads.moves().mergedOnly?.(from) });
+  for (const [login, r] of seen) yield { type: 'external-seen', key: t.key, pr: p.pr, head: p.head, login, reviewedAtHead: !!r?.reviewed && r.head === p.head, last: r?.last ?? null };
+  return ext;
+}
+// gateVerdictCall's answer with an outside reviewer's red checks read too, for a caller off feedbackCall's route:
+// a try either has goes, quoting every open verdict. `wait`: the wait on an outside reviewer that stands beside
+// the answer, which never replaces the caller's own call.
+function* openVerdictCall(t, p, s, fb, reads, settled = []) {
+  const ext = yield* externalCall(t, p, s, fb, reads, settled);
+  if (ext?.call === 'requeue') return { call: quoteVerdicts(ext, quotable(t, p, s, fb), reads.accepted, placesOn(s)), passed: null, wait: null };
+  return { ...(yield* gateVerdictCall(t, p, s, fb, reads)), wait: ext?.call === 'wait' ? ext : null };
+}
 // The report of `c`, PR `p`'s wait on an outside reviewer (externalTry).
 const externalWait = (t, p, c) => ({ type: 'external-wait', key: t.key, pr: p.pr, head: p.head, login: c.login, line: `fix tries: PR #${p.pr} (${t.key}) is out of draft: ${c.why}` });
 // The route feedbackCall picks off `fb`. `gates`: quotable's.
@@ -819,13 +842,8 @@ function* feedbackRoute(t, p, s, fb, gates, waived, reads, settled) {
   const n = p.pr;
   // A red check reading an outside reviewer's review goes ahead of desk's own review and feedback
   // routes: it waits for that reviewer at the head, then sends their findings (externalTry).
-  // Each read of that reviewer is reported (external-seen), so the pass can tell it has stopped reviewing
-  // across the repo from one PR waiting on it (gate-reviewer.mjs).
-  const seen = new Map();
-  const external = (login) => { if (!seen.has(login)) seen.set(login, externalReview(fb.payload, login)); return seen.get(login); };
-  // mergedOnly: git is read only for a review carried forward with a reply after it (carriedAnswered).
-  const ext = externalTry(t, p, { ...s.gate, stateChecks: s.stateChecks, external, clean: s.clean ?? null, gapPlaces: placesOn(s), personGaps: gapsArePersons(s), resolvedNow: settled, mergedOnly: (from) => !!reads.moves().mergedOnly?.(from) });
-  for (const [login, r] of seen) yield { type: 'external-seen', key: t.key, pr: n, head: p.head, login, reviewedAtHead: !!r?.reviewed && r.head === p.head, last: r?.last ?? null };
+  const external = (login) => externalReview(fb.payload, login);
+  const ext = yield* externalCall(t, p, s, fb, reads, settled);
   if (ext === null || ext?.call === 'requeue') return ext;
   // A gate that waits on its reviewer, or is the person's, holds back no try for the verdict another red gate
   // reads. `or` gives that try in place of `c`, where there is one. `asked`: the reviews `c` was made from.
