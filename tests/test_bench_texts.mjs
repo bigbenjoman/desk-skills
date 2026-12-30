@@ -1,5 +1,6 @@
 // suite: bench texts (the texts and field names a PR's hidden tests compare and its ticket does not give)
 // layer: L1
+// budget: 50 DS-2124 (24 to 47 CPU s over the 6 CI runs since it landed, 41 at p90, 2026-12-30, x 1.2)
 // covers: desk/bin/bench-texts.mjs desk/bin/bench-lex.mjs desk/bin/bench-checks.mjs
 import { readdirSync, readFileSync } from 'node:fs';
 import { comparedTexts, testNotes } from '../desk/bin/bench-texts.mjs';

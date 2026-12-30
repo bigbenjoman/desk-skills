@@ -476,6 +476,8 @@ if (mode === 'triage') {
     // Its own handoff briefing, written as JSON from flags, for this ticket only. Run bare, since
     // `node *..*` below refuses a criterion or a git range holding `..`.
     ...BIN_FORMS.map((b) => `Bash(${b}/handoff.mjs write ${T} *)`),
+    // The search for another author's open PR before its first push, for this ticket only: reads and writes nothing.
+    ...BIN_FORMS.flatMap((b) => [`Bash(${b}/competing-pr.mjs ${T})`, `Bash(node ${b}/competing-pr.mjs ${T})`]),
     // desk-wait: one blocking call on its own background run. It reads the process table, takes only a
     // task output file or a pid of this session, and stops nothing but that run's with-lock.sh, and
     // only while it still waits for its slot.

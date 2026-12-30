@@ -272,6 +272,20 @@ printf '#!/bin/sh\nexit 0\n' > "$T/stub/gh"
 check "#1762 AC3 once the review try finishes, a Stage 5 session carries on from its verdict rather than the ticket being done" 'echo "$out" | grep -qF "its review try on PR #79 is finished, and a fresh session from Stage 5 is queued to carry on from its verdict" && [ "$(spawned_for H-23 | tail -1 | grep -o "stage=[^ ]*")" = stage=5 ] && [ "$(field H-23 state)" != "\"done\"" ] && [ "$(field H-23 result.pr)" = 79 ]'
 check "#1762 AC3 its briefing starts it at Stage 5 with the try's verdict among the findings, and nothing left over from Stage 4b" 'b=$(brief H-23); grep -qF "## Handoff: this session starts at Stage 5" <<< "$b" && grep -qF "review try on PR #79, in place of Stage 4b: " <<< "$b" && grep -qF "Carry on from this verdict" <<< "$b" && ! grep -qF "Left of Stage" <<< "$b" && ! grep -qF "### Before any review round" <<< "$b"'
 q set H-23 state=done
+# DS-2124: another author's PR for the ticket, on a branch of its own, opened while the worker built: the
+# pass finds it at the handoff, and the next session is told of it by number and not to push.
+handing H-24; git -C "$T/wt/H-24" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "feat: H-24"
+hfile H-24 4b "typecheck: pass"; hlog H-24 "$(printf 'AUTOPILOT_STAGE: 4/9 verify\nAUTOPILOT_HANDOFF: 4b')"
+printf '#!/bin/sh\ncase "$*" in *"pr list"*) echo "[{\\"number\\":80,\\"headRefName\\":\\"grace/widget\\",\\"title\\":\\"fix: H-24 the widget\\",\\"isCrossRepository\\":false,\\"author\\":{\\"login\\":\\"grace\\",\\"is_bot\\":false}}]" ;; esac\nexit 0\n' > "$T/stub/gh"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-2124 AC1/AC3 the Stage 4b briefing names another author's PR found at the handoff, and says not to push" '[ "$(spawned_for H-24 | tail -1 | grep -o "stage=[^ ]*")" = stage=4b ] && brief H-24 | grep -qF "PR #80 by grace is open and names H-24. Do not push, and do not open a PR." && ! brief H-24 | grep -qF "### Before any review round"'
+# A search GitHub does not answer is briefed as failed, never as no PR.
+hfile H-24 7 "typecheck: pass"; hlog H-24 "$(printf 'AUTOPILOT_STAGE: 6/9 hygiene\nAUTOPILOT_HANDOFF: 7')"
+printf '#!/bin/sh\ncase "$*" in *"pr list"*) echo "HTTP 502: Bad Gateway" >&2; exit 1 ;; esac\nexit 0\n' > "$T/stub/gh"
+out=$(node "$B/pass.mjs" 2>&1)
+printf '#!/bin/sh\nexit 0\n' > "$T/stub/gh"
+check "DS-2124 AC6 the Stage 7 briefing says the search failed, and that it is no proof there is none" '[ "$(spawned_for H-24 | tail -1 | grep -o "stage=[^ ]*")" = stage=7 ] && brief H-24 | grep -qF "The pass could not search the open PRs for H-24" && brief H-24 | grep -qF "That is not proof there is none."'
+q set H-24 state=done
 
 # DS-593: a hand-written briefing with a raw TAB in a string, and one that is not JSON at all.
 handing H-8; printf '{"ticket":"H-8","criteria":["AC1: the widget saves"],"lane":"A","verification":["typecheck:\tpass"]}' > "$T/state-h/handoffs/H-8.json"

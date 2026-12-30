@@ -63,7 +63,7 @@ function pass(repo, tickets, { batch = null, mode = null, check = same, ...extra
     recordRunning: (key, pairs) => { (ctx.ranWith ??= {})[key] = pairs; return true; },
     spawnRefusal: (out) => (/\[spawn\] ticket=/.test(out) ? null : `spawn refused — ${out}`), leaseToWorker: () => {}, actedOn: () => {},
     runningKeys: new Set(), reviewKeys: new Set(), handoffMemHeld: new Map(), RESUME: { limit: 2 }, resumeRefusal: () => null, rebootReady: () => ({ why: null }), conflictHandle: null,
-    ownedBrief: () => '', reviewRun: () => null, baselineBrief: () => '', triageBrief: () => '', handoffPr: () => null,
+    ownedBrief: () => '', reviewRun: () => null, baselineBrief: () => '', triageBrief: () => '', handoffPr: () => null, competingFor: () => ({ theirs: [], own: [] }),
     handoffStart: (x) => ({ stage: String(x.handoff_stage), refused: null }), preflightStart: () => { rec.preflights += 1; return PRE; }, heldBy: () => {},
     shOut: (cmd, args) => { rec.spawns.push(args.at(2)); return { ok: false, out: PRE.failure }; },
     ...extra,

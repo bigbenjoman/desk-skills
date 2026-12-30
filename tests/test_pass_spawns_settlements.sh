@@ -31,11 +31,15 @@ echo "\$*" >> "$T/rc-gh.log"
 case "\$*" in
   *"--search"*|*"--author"*) echo 'GraphQL: API rate limit exceeded for search' >&2; exit 1 ;;
   *"--state merged "*) echo '[{"number":8,"title":"fix(x): D-10 other","headRefName":"fix/D-10"},{"number":88,"title":"fix(x): D-1 add x","headRefName":"fix/D-1-again"},{"number":89,"title":"fix(x): D-2 add x","headRefName":"fix/D-2-again"}]' ;;
+  "pr list"*"--state open --limit"*) cat "$T/rc-open.json" ;;
   "pr create"*) echo "https://github.com/acme/widgets/pull/91" ;;
 esac
 exit 0
 EOF
 chmod +x "$T/stub/gh"
+# DS-2124: another author's open PRs, each on a branch of their own: #80 for P-4, #81 for C-25.
+their_pr() { printf '{"number":%s,"title":"fix(x): %s their take","headRefName":"grace/%s","baseRefName":"main","isCrossRepository":false,"isDraft":false,"author":{"login":"grace"}}' "$1" "$2" "$2"; }
+echo "[$(their_pr 80 P-4),$(their_pr 81 C-25)]" > "$T/rc-open.json"
 git init -q --bare -b main "$T/rc-origin.git"
 git -C "$T/repo" remote add origin "$T/rc-origin.git"; git -C "$T/repo" push -q origin main:main 2>/dev/null
 git -C "$T/repo" worktree add -q -b fix/D-1 "$T/wt/D-1" main
@@ -67,6 +71,11 @@ q add P-2; q set P-2 lane=A branch=fix/P-2 "worktree=$T/wt/P-2"; q park P-2 "$PQ
 say "AUTOPILOT_PR_BODY_BEGIN:" "## Summary" "Makes p." "AUTOPILOT_PR_BODY_END:" "AUTOPILOT_PARK: $PQ" > "$T/state-rc/logs/P-2.log"
 q add P-3; q set P-3 lane=A branch=fix/P-3 "worktree=$T/wt/P-3"; q park P-3 "${PQ//P-2/P-3}"
 say "AUTOPILOT_PR_BODY_BEGIN:" "## Summary" "Makes q." "AUTOPILOT_PR_BODY_END:" "AUTOPILOT_PARK: ${PQ//P-2/P-3}" > "$T/state-rc/logs/P-3.log"
+# DS-2124: P-4 parked as P-2 did, and #80 has named it since.
+git -C "$T/repo" worktree add -q -b fix/P-4 "$T/wt/P-4" main
+echo r > "$T/wt/P-4/r.txt"; git -C "$T/wt/P-4" add r.txt; git -C "$T/wt/P-4" commit -q -m "fix(r): P-4 make r"
+q add P-4; q set P-4 lane=A branch=fix/P-4 "worktree=$T/wt/P-4"; q park P-4 "${PQ//P-2/P-4}"
+say "AUTOPILOT_PR_BODY_BEGIN:" "## Summary" "Makes r." "AUTOPILOT_PR_BODY_END:" "AUTOPILOT_PARK: ${PQ//P-2/P-4}" > "$T/state-rc/logs/P-4.log"
 # DS-948: P-8's body asks for an issue to be closed later with a closing keyword before it.
 mkdir -p "$T/wt-p8"; q add P-8; q set P-8 lane=A branch=fix/P-8 "worktree=$T/wt-p8"; q park P-8 "${PQ//P-2/P-8}"
 say "AUTOPILOT_PR_BODY_BEGIN:" "## Summary" "Makes r." "- [ ] Close #1090 after a week of clean main runs." "AUTOPILOT_PR_BODY_END:" "AUTOPILOT_PARK: ${PQ//P-2/P-8}" > "$T/state-rc/logs/P-8.log"
@@ -104,6 +113,10 @@ check "DS-397 AC5 and its draft opened from that body, with the title its worker
   'grep -qE "^pr create --repo acme/widgets --draft --base main --head fix/P-2 --title fix\(p\): P-2 make p --body-file .*/state-rc/pr-bodies/P-2.md$" "$T/rc-gh.log" && [ "$(cat "$T/state-rc/pr-bodies/P-2.md")" = "$(printf "## Summary\nMakes p.")" ]'
 check "DS-397 AC5 the ticket is recorded done on the draft, naming what its park left" \
   '[ "$(field P-2 state)" = "\"done\"" ] && [ "$(field P-2 result.pr)" = 91 ] && [ "$(field P-2 draft_pr)" = 91 ] && echo "$out" | grep -F "P-2: review read from the PR: " | grep -qF "; PR #91 pushed and opened as a draft by the pass from its worker'"'"'s PR body; what else its park named is not done: git push origin fix/P-2 was refused"'
+# unpublished <key>: nothing of its branch is on origin, and no PR was opened from it.
+unpublished() { ! git -C "$T/rc-origin.git" rev-parse -q --verify "refs/heads/fix/$1" >/dev/null && ! grep -q "^pr create.*--head fix/$1 " "$T/rc-gh.log"; }
+check "DS-2124 AC3 a refused push another author's PR has named since is not finished: nothing pushed or opened, and the park names that PR" \
+  'unpublished P-4 && [ "$(field P-4 state)" = "\"parked\"" ] && field P-4 park.recovery | grep -qF "PR #80 by grace already names it" && echo "$out" | grep -qF "P-4: parked on a refused push or draft PR with its PR body in the log, but PR #80 by grace already names it"'
 check "DS-948 AC1 a body with a closing keyword mid-line is not pushed or opened, and the park says which line" \
   '[ "$(field P-8 state)" = "\"parked\"" ] && ! grep -q "fix/P-8" "$T/rc-gh.log" && echo "$out" | grep -qF "P-8: parked on a refused push or draft PR with its PR body in the log, but its PR body has a closing keyword outside a line of its own, which GitHub would act on at merge (line 3: Close #1090): left parked"'
 check "DS-397 AC3 a take call with a recommended option is answered with it and requeued" \
@@ -216,11 +229,14 @@ moved_park() { # <key>: its patch committed by the supervisor, a tracked file re
   q park "$1" "$MOVED"; }
 moved_park C-22; node "$B/not-now.mjs" add C-22 "$MOVED" >/dev/null
 moved_park C-24; q set C-24 "park.codex_committed=$(git -C "$T/wt/C-24" rev-parse HEAD)" park.codex_config=sha256:another
+# DS-2124: C-25's patch passes every check, and another author's PR #81 names it.
+codex_park C-25 src/c.txt
 cp "$T/stub/gh" "$T/stub/gh.rc"
 cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 echo "\$*" >> "$T/rc-gh.log"
 case "\$*" in
+  "pr list"*"--state open --limit"*) [ ! -e "$T/rc-open-fails" ] || { echo "HTTP 502 listing PRs" >&2; exit 1; }; cat "$T/rc-open.json" ;;
   "pr create"*) echo "https://github.com/acme/widgets/pull/92" ;;
   "pr list"*"--head fix/C-14 "*"number"*) echo 93 ;;
   "pr view 93 "*) printf '{"state":"OPEN","headRefName":"fix/C-14","headRefOid":"%s","isDraft":true}\n' "\$(cat "$T/rc-c14-sha")" ;;
@@ -280,9 +296,15 @@ check "DS-2000 AC7 a ticket already parked for it, put off or not, has its check
   'put_back C-22 && grep -q "^fix/C-22 " "$T/rc-prepush-env" && grep -qF "rewrote these tracked files" "$T/state-rc/pr-bodies/C-22.md"'
 check "DS-2000 AC5 with the git config changed, nothing is put back or pushed, on a first publish or a parked ticket's" \
   '[ "$(cat "$T/wt/C-9/src/c.txt")" = regenerated ] && [ "$(cat "$T/wt/C-24/src/c.txt")" = regenerated ] && [ "$(field C-24 state)" = "\"parked\"" ] && field C-24 park.recovery | grep -qF "its git config changed after its commit" && ! grep -q "^fix/C-24 " "$T/rc-prepush-env" && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-24 >/dev/null'
+check "DS-2124 AC3 a Codex patch whose ticket another author's PR names is not pushed or opened, and the park names that PR" \
+  'unpublished C-25 && [ "$(field C-25 state)" = "\"parked\"" ] && field C-25 park.recovery | grep -qF "PR #81 by grace already names it" && echo "$out" | grep -qF "C-25: its Codex patch was not published, as PR #81 by grace already names it"'
 git -C "$T/repo" config --local --unset desk.sneak
 codex_park C-21 src/c.txt; C7_SINCE=$(field C-7 park.since)
-out=$(node "$B/pass.mjs" 2>&1)
+# DS-2124: C-23's patch passes its checks on a pass that cannot list the open PRs.
+codex_park C-23 src/c.txt; : > "$T/rc-open-fails"
+out=$(node "$B/pass.mjs" 2>&1); rm "$T/rc-open-fails"
+check "DS-2124 AC6 with the open PRs unread nothing is pushed or opened, and the report says so" \
+  'unpublished C-23 && [ "$(field C-23 state)" = "\"parked\"" ] && echo "$out" | grep -F "C-23: its Codex patch is committed, but its PRs could not be listed (the open PRs naming C-23: " | grep -qF "HTTP 502 listing PRs"'
 check "DS-2000 AC4 a new file the checks left pushes nothing, and parks naming it" \
   '! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-21 >/dev/null && [ "$(field C-21 state)" = "\"parked\"" ] && field C-21 park.question | grep -qF "but its worktree has since changed" && field C-21 park.question | grep -qF "files that are not as it has them: src/new.txt)"'
 check "DS-2000 AC3 a ticket parked on a commit its checks made stays on that park, not parked afresh each pass" '[ -n "$C7_SINCE" ] && [ "$(field C-7 park.since)" = "$C7_SINCE" ] && ! grep -q "C-7: its Codex patch.s worktree changed" <<<"$out"'
@@ -290,7 +312,7 @@ check "DS-1304 a second pass publishes nothing again" '[ "$(grep -c "^pr create.
 # DS-1718 AC4: a codex whose sandbox command cannot apply the profile runs nothing unsandboxed: it parks
 # naming its version and what it could not apply, and pushes nothing. C-17's codex rejects -P; C-18's
 # sandbox lets the probe's write outside the run's folders through.
-for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 24; do q set "C-$k" state=done; done
+for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 23 24 25; do q set "C-$k" state=done; done
 codex_park C-17 src/c.txt
 cat > "$T/stub/codex" <<EOF
 #!/bin/sh
