@@ -211,6 +211,18 @@ const { threw, calls } = withNoIo(() => {
     t('DS-2083 AC4 one the plan does not name is not asked about', j([types(step(snap(ticket('A'))).actions).includes('router-trial'), 'trial' in step(snap(ticket('A'))).verdict]), j([false, false]));
     const never = [{ resume: true }, { handoff: true }, { cloudFix: 'new' }].map((more) => types(asked(more, { arm: 'pilot' }).actions).includes('router-trial'));
     t('DS-2083 nor is a resume, a handoff or a try on a cloud PR', j(never), j([false, false, false]));
+
+    // One live routing covers, a try on a cloud PR included: one route is chosen before its login is.
+    const OFFER = { arm: 'live', model: 'm', route: 'r' };
+    const of = (r, type) => r.actions.find((a) => a.type === type);
+    const live = asked({ trial: 'live', cloudFix: 'new', routesHeld: true }, OFFER);
+    t('DS-1909 AC2 a repair live routing chose a route for starts here, on the repo\'s own login', j([live.verdict.how, live.verdict.trial, of(live, 'login').live]), j(['local', OFFER, true]));
+    t('DS-1909 AC6 a hold of its route is asked about the model it chose', of(live, 'route-held').model, 'm');
+    const held = asked({ trial: 'live' }, { arm: 'live', hold: 'its route is held: none left' });
+    t('DS-1909 AC4 one with no approved route waits, taking no slot, login or worktree', j([held.verdict.type, held.why, lines(held.actions), ['login', 'take-slot', 'setup', 'claim-upload'].filter((x) => types(held.actions).includes(x))]), j(['skip', 'its route is held: none left', ['A: its route is held: none left'], []]));
+    const sent = asked({ trial: 'live', cloudFix: 'send' }, OFFER);
+    t('DS-1909 AC2 one sent to its pull request\'s running cloud session starts no session, so no route is chosen, and the pass says so', j([sent.verdict.how, types(sent.actions).includes('router-trial'), lines(sent.actions).some((l) => /live routing chose no model/.test(l))]), j(['send', false, true]));
+    t('DS-1909 a resume or a handoff is not asked about', j([{ resume: true }, { handoff: true }].map((more) => types(asked({ trial: 'live', ...more }, OFFER).actions).includes('router-trial'))), j([false, false]));
   }
 
   // AC8: a fresh candidate, and a read-only repo that could not be refreshed.

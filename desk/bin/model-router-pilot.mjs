@@ -61,7 +61,7 @@ import { UNAPPROVED_MODEL } from './claude-policy.mjs';
 import { providersPath } from './bench-endpoint.mjs';
 import { resultsPath } from './bench-report.mjs';
 import { stable } from './desk-ci.mjs';
-import { SAFE_ID, queueFile, repoSlug, repoStateOf, stateDir } from './desk-env.mjs';
+import { EFFORTS, SAFE_ID, queueFile, repoSlug, repoStateOf, stateDir } from './desk-env.mjs';
 import { isEndpointKind } from './endpoint-subscriptions.mjs';
 import { runningVersion } from './installed.mjs';
 import { isMain } from './is-main.mjs';
@@ -90,9 +90,14 @@ const count = (n, least) => Number.isInteger(n) && n >= least;
 
 const cliOf = (route) => (route.provider === 'codex' ? 'codex' : 'claude');
 // Whether a route names one release of a model the worker policy fixes, which no Fable is.
-function pinned(id) {
+export function pinned(id) {
   const r = parseRoute(id);
   return !!r && namesRelease(cliOf(r), leverOf(r));
+}
+// Why the pass cannot launch parsed route `r` itself, or null.
+export function launchFault(r) {
+  if (r.provider !== 'claude' || r.harness !== 'claude-code') return 'desk starts a live attempt on Claude alone';
+  return r.effort === 'default' || EFFORTS.includes(r.effort) ? null : `${r.effort} is no effort a worker can be started at`;
 }
 
 // ---- the plan and its approval --------------------------------------------------------------------
@@ -427,8 +432,8 @@ function openAttempt(c, id, r, { stop, write }) {
 const eachOf = (values) => [...new Set(values.filter((v) => v != null))].join(' then ') || null;
 // What session `session` of ticket `key` left in its worker log: whether it ran at all (one ended for naming a model of
 // another family did, though its log holds no more than that line), the model it named and the effort it was started at
-// (`default` where none was passed), over every resume of it, whether it said it was done, and its cost with its
-// preflight's, null where either is not known.  -> { ran, launched, effort, ok, usd } | null
+// (`default` where none was passed), over every resume of it, whether it said it was done or parked, and its cost with its
+// preflight's, null where either is not known.  -> { ran, launched, effort, ok, parked, usd } | null
 export function sessionRun(state, key, session) {
   for (const f of workerLogs(state, key)) {
     let text;
@@ -437,7 +442,7 @@ export function sessionRun(state, key, session) {
     if (run.session !== session) continue;
     const p = preflightUsage(text), spent = runDollars(run, codexUsage(text));
     return { ran: !!run.init || run.events.some((d) => d.type === 'assistant' || d.type === 'result') || text.includes(UNAPPROVED_MODEL),
-      launched: eachOf(run.events.filter((d) => d.type === 'system' && d.subtype === 'init').map(initModel)), effort: eachOf(spawnStarts(text).map((s) => s.effort)), ok: lastEnding(text)?.[0] === 'AUTOPILOT_DONE', usd: Number.isFinite(spent) && !p.unknown ? spent + p.cost : null };
+      launched: eachOf(run.events.filter((d) => d.type === 'system' && d.subtype === 'init').map(initModel)), effort: eachOf(spawnStarts(text).map((s) => s.effort)), ok: lastEnding(text)?.[0] === 'AUTOPILOT_DONE', parked: lastEnding(text)?.[0] === 'AUTOPILOT_PARK', usd: Number.isFinite(spent) && !p.unknown ? spent + p.cost : null };
   }
   return null;
 }

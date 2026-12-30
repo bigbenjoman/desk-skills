@@ -871,7 +871,7 @@ fi
 # its runner, and a Codex build's subscription, which its exit and stop rows are read against, and
 # AUTOPILOT_ESCALATE the escalation step a fix try started as, for the usage ledger. AUTOPILOT_TEXT_STEP
 # is set on a Stage 7 start whose model is the text model, and AUTOPILOT_ROUTER_TRIAL on one the router
-# trial started (pilot or control), so neither is evidence for the worker-model lever.
+# trial started (pilot or control) or live routing did (live), so none is evidence for the worker-model lever.
 RUNNER=claude
 [ -z "$CODEX_HOME_DIR" ] || RUNNER=codex
 node "$BIN/phase0-report.mjs" spawn-line --ticket "$TICKET" --session "$SID" --stage "$START" --model "${MODEL:-default}" \
