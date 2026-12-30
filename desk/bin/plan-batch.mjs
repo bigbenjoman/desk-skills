@@ -13,6 +13,7 @@
 // message (the plan), needs_person ({ticket, why, detail}; why is question, lint,
 // challenge_inconclusive, challenge_not_run, parked or feature_plan) and notify.
 import { existsSync, renameSync } from 'node:fs';
+import { withApproval } from './approved-lane-c.mjs';
 import { cutText } from './cut-text.mjs';
 import { readSettled } from './moved-out.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -66,12 +67,16 @@ const recordPath = (t) => join(STATE, 'triage', `${t}.json`);
 const asidePath = (t) => triageAsidePath(STATE, t);
 const unfinished = new Set();
 const records = [];
+// The rows already in this queue, by ticket (an epic's child is admitted before its plan is seeded).
+let inQueue = {};
+try { inQueue = readSettled(queueFile()).tickets ?? {}; } catch { /* no queue yet */ }
 for (const t of tickets) {
   if (!SAFE_ID.test(t) || t.includes('..')) refuse(`'${t}' is not usable as a ticket id`);
   const aside = existsSync(asidePath(t)) ? readJsonOrRefuse(asidePath(t), `re-run triage.sh ${t}`) : null;
   if (!aside && !existsSync(recordPath(t))) refuse(`missing triage record for ${t} — run triage.sh ${t}`);
   if (existsSync(asidePath(t))) unfinished.add(t);
-  records.push(aside ?? readTriage(STATE, t));
+  // A lane C one the person approved stays the lane B it was admitted as.
+  records.push(withApproval(aside ?? readTriage(STATE, t), inQueue[t]?.approved_lane_c));
   const elsewhere = belongsElsewhere(t, records.at(-1), queueFile());
   // Queued already in the repo its Jira Repository names: handOver finds it in place there.
   const inPlace = elsewhere?.repo && repoPlacement(records.at(-1).repository)?.ghRepo === elsewhere.repo;
@@ -807,7 +812,7 @@ const collidesWith = (t) => collisions.flatMap((c) => (c.a === t ? [c.b] : c.b =
 const lintBlocking = (r) => (r.lint ?? []).filter((f) => f.severity === 'blocking');
 
 // Admits `r` into the repo its Jira Repository names (desk-env.mjs admitInRepo), with `untilRelease` held there too.
-const handOver = (r, untilRelease) => admitInRepo(elsewhere(r), r.ticket, { by: 'plan-batch', untilRelease });
+const handOver = (r, untilRelease) => admitInRepo(elsewhere(r), r.ticket, { by: 'plan-batch', untilRelease, approvedLaneC: !!r.approved_lane_c });
 
 // Config §3b "Worker location". At cloud, each admitted ticket that needs nothing on this computer can
 // run in a cloud session (cloud-worker.mjs placement), and the plan says which can, and why a ticket
@@ -830,10 +835,8 @@ const cliEnv = location === 'cloud' && cloudEnv?.id ? cliNamesEnvironment() : nu
 const featureBatch = feature?.on ? { spine: feature.spine, owners: feature.plan?.owners } : null;
 // The effort lever is read per ticket: from the pin of one already in the queue (an epic's child,
 // seeded before its plan), else from the row, which `queue.mjs add` pins it with.
-let pinned = {};
-try { pinned = readSettled(queueFile()).tickets ?? {}; } catch { /* no queue yet: every ticket reads the row */ }
 const rowLevers = levers();
-const effortFor = (k) => { try { return location === 'cloud' && leverOnFor('effort', pinned[k], rowLevers); } catch (e) { return refuse(e.message); } };
+const effortFor = (k) => { try { return location === 'cloud' && leverOnFor('effort', inQueue[k], rowLevers); } catch (e) { return refuse(e.message); } };
 const designFetch = designFetchSetting(location);
 const placed = Object.fromEntries(records.map((r) => [r.ticket, placement(r, location, { feature: featureRole(featureBatch, r.ticket), effort: effortFor(r.ticket), env: cloudEnv, cli: cliEnv, designFetch, share, key: r.ticket })]));
 
