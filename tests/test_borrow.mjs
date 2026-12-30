@@ -706,6 +706,10 @@ bq.tickets[bKey].waits = { progress: { since: new Date(Date.now() - 50 * 60000).
 writeFileSync(queuePath('acme__b'), JSON.stringify(bq));
 await pass2115();
 t('DS-2115 pass AC2: a holder flagged as not progressing is recorded, with its repo', JSON.stringify(lastLine().slots_full), JSON.stringify({ scope: 'machine', stuck: [{ key: bKey, repo: 'acme__b' }], waits: ['Y-1', 'Y-2'] }));
+// The batch's own number full, below the repo's cap, with machine slots free and borrowing off.
+W = passWorld(10);
+await passRepo(W, 'acme__a', { conc: '2 / 3', running: 2, ready: 1, borrow: null, floor: 45430 })();
+t('DS-2115 pass AC2: a full batch number is recorded', JSON.stringify([lastLine().held_by, lastLine().slots_full]), '[{"Y-1":"slots"},{"scope":"batch","stuck":[],"waits":["Y-1"]}]');
 
 // issue-1938 AC1 and AC4: a handoff's next session above the batch's own number is a borrowed worker,
 // so it waits while another batch's claim is open. A at 1 / 3 runs 1 and has a ticket handed off at

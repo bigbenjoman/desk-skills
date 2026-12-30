@@ -649,6 +649,8 @@ cloud_ticket CS-2; rm -f "$T/cloud-prompt"
 out=$(DESK_CONFIG="$T/config-cs.md" node "$B/pass.mjs" 2>&1)
 check "#1564 AC5 at the cloud limit a ready cloud ticket does not start, and the pass names the limit" \
   '[ "$(field CS-2 state)" = "\"triaged\"" ] && [ ! -e "$T/cloud-prompt" ] && echo "$out" | grep -qF "CS-2: waits for a cloud session (1 of 1 running"'
+check "DS-2115 AC1 the full batch's metrics line lists the cloud ticket with the local one as refused a slot" \
+  'tail -n 1 "$T/state-cl/passes.jsonl" | jq -e ".held_by == {\"LS-2\":\"slots\",\"CS-2\":\"slots\"} and .slots_full == {scope: \"batch\", stuck: [], waits: [\"LS-2\",\"CS-2\"]}" >/dev/null'
 # A sibling batch whose queue does not read may be running cloud sessions the count cannot see.
 cp "$X1Q" "$T/x1q.bak"; echo 'not json' > "$X1Q"
 out=$(node "$B/pass.mjs" 2>&1)

@@ -27,7 +27,7 @@
 //             idle tick write one
 //   no-start  its passes have started nothing for NO_START_MS (60 minutes), each with work ready and a
 //             worker slot free (passes.jsonl; a merge is not a start, and a pass whose tickets only
-//             waited their turn, every slot of the repo's cap or the machine's taken by a worker that is
+//             waited their turn, every slot of the repo's cap, the machine's or its own taken by a worker that is
 //             progressing, had nothing it could start, so it ends the run as a start does: waitsItsTurn.
 //             Slots held by a worker flagged NOT PROGRESSING count as a stall, and the item names it),
 //             workers running or not, while passes still run (its heartbeat reads live, or its
@@ -210,7 +210,7 @@ const slotsFull = (l) => {
   return n > 0 && Number.isFinite(cap) && n >= cap;
 };
 
-// Whether a held ticket's [key, reason] on line `l` is a wait for a local slot: held_by says slots of any
+// Whether a held ticket's [key, reason] on line `l` is a wait for a slot: held_by says slots of any
 // ticket with no other hold, one no login could start included, so the pass's own list decides.
 const onSlot = (l) => ([key, r]) => r === 'slots' && !!l.slots_full?.waits?.includes(key);
 
@@ -219,8 +219,8 @@ const onSlot = (l) => ([key, r]) => r === 'slots' && !!l.slots_full?.waits?.incl
 const stuckHolders = (l) => (l?.slots_full && reasonsOf(l).some(onSlot(l)) ? l.slots_full.stuck ?? [] : []);
 
 // A pass whose ready tickets only waited their turn, no slot holder flagged as not progressing: every slot
-// it ran under was taken by the batch's own workers, or the repo's cap or the machine's was full and every
-// ticket it held waited on that.
+// it ran under was taken by the batch's own workers, or the repo's cap, the machine's or the batch's own
+// number was full and every ticket it held waited on that.
 const waitsItsTurn = (l) => {
   if (stuckHolders(l).length) return false;
   if (slotsFull(l)) return true;

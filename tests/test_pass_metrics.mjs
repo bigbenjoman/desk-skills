@@ -64,6 +64,7 @@ t('DS-1181 AC4 a `why` of priority is no reason for the others', JSON.stringify(
   t('DS-2115 its flagged holder is named with its repo, a ticket no longer running is not', full([a, stuck]), '{"slots_full":{"scope":"machine","stuck":[{"key":"B-1","repo":"acme__b"}],"waits":["R-1"]}}');
   t('DS-2115 a full repo cap reads only the repo\'s own holders', full([queue('acme__a', { 'A-1': {}, 'A-2': {} }), stuck]), '{"slots_full":{"scope":"repo","stuck":[],"waits":["R-1"]}}');
   t('DS-2115 a sibling batch\'s worker fills the repo cap too', full([a, queue('acme__a', { 'A-9': flagged })], { machineCap: null }), '{"slots_full":{"scope":"repo","stuck":[{"key":"A-9","repo":"acme__a"}],"waits":["R-1"]}}');
+  t('DS-2115 the batch\'s own number full under the repo cap, its flagged holder named', full([queue('acme__a', { 'A-1': {}, 'A-2': flagged }), stuck], { cap: 3, number: 2, machineCap: 9 }), '{"slots_full":{"scope":"batch","stuck":[{"key":"A-2","repo":"acme__a"}],"waits":["R-1"]}}');
   t('DS-2115 a slot free: nothing recorded', full([a, stuck], { machineAll: 1 }), '{}');
   t('DS-2115 no machine cap: nothing recorded', full([a, stuck], { machineAll: null, machineCap: null }), '{}');
   t('DS-2115 caps of 0 with no worker running: nobody holds a slot', full([queue('acme__a', {})], { cap: 0, machineAll: 0, machineCap: 0 }), '{}');
