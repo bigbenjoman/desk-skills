@@ -341,7 +341,6 @@ import {
 import {
   conflictTimes,
   conflictsPath,
-  importOnly,
   readConflicts,
   recentCount,
   repeatBaseConflicts,
@@ -798,8 +797,10 @@ import { fixOnDefault } from './pass/fix-on-default.mjs';
 import {
   applyFix,
   conflictFiles,
+  conflictNowStep,
   fixReads,
   humanSeen,
+  importOnlyIn,
   liveNamed,
   logRepeat,
   readFeedback,
@@ -818,6 +819,7 @@ import {
   decideResumeConflicts,
   tryLabel,
 } from './pass/fix-tries.mjs';
+import * as FF from './pass/follow-fixes-run.mjs';
 import * as FR from './pass/follow-read.mjs';
 import {
   harvestRun,
@@ -834,7 +836,6 @@ import {
 import {
   checkWait,
   decideFollowWaits,
-  mergeReleased,
 } from './pass/follow-waits.mjs';
 import {
   auditMergeCommit,
@@ -1606,7 +1607,7 @@ function endOnGitStop(rec, { status = 'show_person', said = '' } = {}) {
   process.exit(verdict(rec.live ? 'nothing_yet' : status, `${said}git stop: ${line}${unraised}`));
 }
 endOnGitStop(readQuarantine(STATE));
-// The merged tree git wrote for each branch conflictFiles read, by branch. Declared here because
+// The merged tree git wrote for each branch conflictFiles read, and its conflicting files, by branch. Declared here because
 // phases before the fix tries (Stage 7 conflicts, undraft) call conflictFiles too.
 const CONFLICT_TREES = new Map();
 // --next <+seconds | ISO time>: when the caller plans the pass after this one. The heartbeat records
@@ -2080,7 +2081,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get lockWhy() { return lockWhy; },
   get baseOut() { return baseOut; },
   get mainGit() { return mainGit; },
-  get importOnlyIn() { return importOnlyIn; },
+  importOnlyIn: (branch, files) => importOnlyIn(CTX, branch, files),
   get CONFLICTS_FILE() { return CONFLICTS_FILE; },
   get QUEUE_FILE() { return QUEUE_FILE; },
   get SLOTS_SNAP() { return SLOTS_SNAP; },
@@ -8569,8 +8570,7 @@ PASS_CLOCK.mark('follow steps'); // --------------------------------------------
 // desk's logs or desk's state go to a follow-step checker (follow-steps.mjs), and what it found is
 // recorded on the ticket (follow_checks), for its PR. A step it passed is settled as needs-you's done
 // settles one, in the same write, and the PR is told under §3 pr-self-review-comment; one it failed
-// stays, and needs-you lists it with what it found; one still pending is checked again later; one it
-// could not read the evidence of (unchecked) is run again on the next pass, once, and only a second
+// waits on a ticket that fixes it (pass/follow-fixes.mjs), or needs-you lists it; one still pending is checked again later; one it could not read the evidence of (unchecked) is run again on the next pass, once, and only a second
 // unchecked (retried) reaches needs-you, as does one whose checker gave no verdict. A step naming a desk
 // report has it run first, on its own, and its checker started on what it printed, as has one naming a
 // §4 Live reads entry (pass/follow-read.mjs). A run is still the
@@ -8633,6 +8633,7 @@ const recordFollow = (a, results, cost = null) => recordRun(a, results, {
   t: queue().tickets[a.key], cost, apply: (args, when) => QW.apply(args, { when }), flush: flushQueue, report, out,
   mayComment: E.permission('pr-self-review-comment') === 'yes', row: E.permissionKey('pr-self-review-comment'),
   comment: (n, body) => shOut('gh', ['pr', 'comment', String(n), '--repo', GH_REPO, '--body', body]),
+  files: FF.mayFileFixes(CTX),
 });
 // The keys of queue `qx`'s tickets whose code is out, to when it went out, in ms.
 function followOut(qx) { return new Map(Object.values(qx.tickets).map((t) => [t.key, Date.parse(outAt(qx, t) ?? '')]).filter(([, at]) => Number.isFinite(at))); }
@@ -8649,10 +8650,8 @@ runSteps({
   name: 'follow waits', decide: decideFollowWaits, report,
   snapshot: () => { const qx = queue(); return { tickets: qx.tickets, out: followOut(qx), now: Date.now(), dry: DRY }; },
   handlers: { ...OUT_HANDLERS, check: (a) => checkWait(a.cond, { ...clearsRead, ...FACTS.parked(clearsRead), file: (f) => existsSync(condPath(f, { worktree: null, state: STATE })),
-    released: (sha) => {
-      const qx = queue(), x = qx.tickets[a.key];
-      return mergeReleased({ sha, landed: promotionPr(qx, x)?.merge_commit, url: x.pr_status?.url }, GH_REPO, releaseHolds);
-    },
+    released: () => FF.stepReleased(queue(), a.key, a.cond, GH_REPO, releaseHolds),
+    produced: () => FF.fixInProduction(queue(), a.key, a.cond, (qx, t, s) => followGate(E.repoSlug(), qx, t, s)),
     landed: (key) => cached(`landed:${key}`, () => blockerTruth(key, REPO_DEFAULT)) }) },
 });
 const followActs = runPhase({
@@ -8660,6 +8659,7 @@ const followActs = runPhase({
   snapshot: () => ({ ...followSnapshot(), alive: new Set(Object.values(queue().tickets).filter((t) => followAlive(t.follow_run)).map((t) => t.key)) }),
   decide: decideFollowSteps, handlers: FOLLOW_HANDLERS, report,
 });
+runSteps(FF.followFixesStep(CTX, { out: followOut, handlers: OUT_HANDLERS })); // each step found failing waits on a ticket that fixes it
 // A checker running, owed and not yet started, or due again for a step it found pending, keeps the
 // batch from idling, so a pass reads it.
 const followPending = followActs.some((a) => a.type === 'start') || followAwaits(followSnapshot());
@@ -8938,16 +8938,6 @@ PASS_CLOCK.mark('fix tries'); // -----------------------------------------------
 // recorded as stuck and put to the person: pass/fix-tries.mjs decides, and the handlers below read
 // git, gh and the driver's per-head rerun record, and write the queue. A §4 Check builds check gets its
 // build here as a draft's does (startCheckBuild); the effects are in pass/fix-tries-run.mjs.
-// Of `files`, those whose conflicts on `branch`'s merged tree are on import lines only
-// (conflict-record.mjs importOnly). A file git will not show is not.
-function importOnlyIn(branch, files) {
-  const tree = CONFLICT_TREES.get(branch);
-  if (!tree) return [];
-  return files.filter((f) => {
-    const r = shOut('git', ['-C', MAIN, 'cat-file', 'blob', `${tree}:${f}`]);
-    return r.ok && importOnly(r.out);
-  });
-}
 // The files PR status s's head `head` conflicts on merged into its base's head `base` (fix-tries.mjs
 // confirmMergeable), [] where git merges them cleanly, null when it cannot say (a fetch or an object
 // missing).
@@ -9036,6 +9026,8 @@ const cleanNow = new Set();
   // The tries held for a full disk or /tmp, by the undraft step and this one, in one line.
   if (frozen.prs.length) out.push(frozenLine(frozen.prs, frozen.why));
 }
+// The files each PR conflicts on now, once the steps above have written any stuck reason.
+runSteps(conflictNowStep(CTX, { queue, handlers: OUT_HANDLERS, report }));
 // Whether each outside gate reviewer PRs wait on has stopped reviewing across the repo (gate-reviewer.mjs
 // reviewerStep): one that has is one repo-level ask in place of each PR's wait line.
 // A GraphQL read of this repo ($owner and $name set, `vars` each a string): the payload, or null unread.

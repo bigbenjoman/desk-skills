@@ -69,7 +69,8 @@
 //                                       (sweep-redo.mjs rebuildSweep)
 //   tries-usd {key}                     -> the dollars the ticket's fix tries have cost, or null unrecorded
 //   repeat-log {entry}                  a repeated fix try's line in fix-repeat.jsonl (repeatReport)
-import { prInConflict, resumeConflict, conflictReadsMissing, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, unreadableCall, unfetchedCall, withUnread, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalTry, reviewerFeedback, quoteVerdicts, workableWords, lateFix, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS, REPEAT_LABEL, quoteLines } from '../fix-tries.mjs';
+import { prStatusOf } from '../batch-state.mjs';
+import { prInConflict, resumeConflict, conflictReadsMissing, conflictTries, conflictNowAt, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, unreadableCall, unfetchedCall, withUnread, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalTry, reviewerFeedback, quoteVerdicts, workableWords, lateFix, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS, REPEAT_LABEL, quoteLines } from '../fix-tries.mjs';
 import { countedGate, countedReview, countedStuck, otherAccount, outsideGaps, reviewerVerdicts, staleGate } from '../counted-gate.mjs';
 import { reviewerGated, set, say, waitOn, stepOn, judgeDisputes, verdictHandle } from './shared.mjs';
 import { sweepRedo, sweepMarker, SWEEP_REDO } from './settle.mjs';
@@ -372,6 +373,30 @@ export function* decideConflictReads(s) {
   }
 }
 const SHA = /^[0-9a-f]{40}$/;
+
+// ---- the files a PR conflicts on now -----------------------------------------
+// Kept each pass on a done ticket whose PR is in conflict after a conflict try, as `conflict_now`
+// ({ pr, head, files }), beside its stuck reason and from the read that reason was made from: the one list
+// desk-q's rows and its audit name (desk-q-conflict.mjs conflictShown), whatever file an earlier try was
+// for. A read that fails keeps the list read at the same head, never an older head's, and one no longer in
+// conflict drops it.
+// The snapshot: { tickets: [ticket], dry }.
+// Actions, beside `set` ("->" is what the handler returns):
+//   conflict-files {key, branch}     -> the files the PR conflicts on now, or null
+export function* decideConflictNow(s) {
+  if (s.dry) return;
+  for (const t of s.tickets) {
+    const ps = prStatusOf(t);
+    if (!ps) continue;
+    const was = t.conflict_now ?? null;
+    let now = null;
+    if (prInConflict(ps) && conflictTries(t.fix_tries).length) {
+      const files = yield { type: 'conflict-files', key: t.key, branch: ps.branch ?? t.branch };
+      now = files?.length ? { pr: ps.pr, head: ps.head ?? null, files } : conflictNowAt(was, ps);
+    }
+    if (JSON.stringify(now) !== JSON.stringify(was)) yield set(t.key, `conflict_now=${JSON.stringify(now)}`);
+  }
+}
 
 function* fixTry(t, p, s) {
   const n = p.pr;
