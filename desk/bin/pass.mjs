@@ -798,6 +798,7 @@ import { fixOnDefault } from './pass/fix-on-default.mjs';
 import {
   applyFix,
   conflictFiles,
+  conflictNowStep,
   fixReads,
   humanSeen,
   liveNamed,
@@ -811,7 +812,6 @@ import {
 } from './pass/fix-tries-run.mjs';
 import {
   decideBaseRelease,
-  decideConflictNow,
   decideConflictReads,
   decideFixTries,
   decideOutage,
@@ -9027,15 +9027,8 @@ const cleanNow = new Set();
   // The tries held for a full disk or /tmp, by the undraft step and this one, in one line.
   if (frozen.prs.length) out.push(frozenLine(frozen.prs, frozen.why));
 }
-// The files each PR conflicts on now, for desk-q and its audit (decideConflictNow), once the steps above have
-// written any stuck reason: read again only where neither of them read that branch this pass.
-runSteps({
-  name: 'conflicting files',
-  snapshot: () => ({ tickets: Object.values(queue().tickets), dry: DRY }),
-  decide: decideConflictNow,
-  report,
-  handlers: { ...OUT_HANDLERS, 'conflict-files': (a) => CONFLICT_TREES.get(a.branch)?.files ?? conflictFiles(CTX, a.branch) },
-});
+// The files each PR conflicts on now, once the steps above have written any stuck reason.
+runSteps(conflictNowStep(CTX, { queue, handlers: OUT_HANDLERS, report }));
 // Whether each outside gate reviewer PRs wait on has stopped reviewing across the repo (gate-reviewer.mjs
 // reviewerStep): one that has is one repo-level ask in place of each PR's wait line.
 // A GraphQL read of this repo ($owner and $name set, `vars` each a string): the payload, or null unread.

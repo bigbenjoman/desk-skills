@@ -53,7 +53,7 @@ import {
   humanReviewed,
   verdictReadAt,
 } from '../undraft.mjs';
-import { tryLabel } from './fix-tries.mjs';
+import { decideConflictNow, tryLabel } from './fix-tries.mjs';
 import {
   cloudHead,
   conflictFilesIn,
@@ -83,6 +83,18 @@ export function conflictFiles(ctx, branch) {
   const files = conflictFilesIn(o);
   if (files) ctx.CONFLICT_TREES.set(branch, { tree: o.split('\n')[0].trim(), files });
   return files;
+}
+// The step runSteps (run-phase.mjs) runs to keep the files each PR conflicts on now, for desk-q and its
+// audit (decideConflictNow). `queue()` reads the queue as it stands, and `handlers` and `report` are the
+// pass's. A branch is read again only where no step before this one read it this pass.
+export function conflictNowStep(ctx, { queue, handlers, report }) {
+  return {
+    name: 'conflicting files',
+    snapshot: () => ({ tickets: Object.values(queue().tickets), dry: ctx.dry }),
+    decide: decideConflictNow,
+    handlers: { ...handlers, 'conflict-files': (a) => ctx.CONFLICT_TREES.get(a.branch)?.files ?? conflictFiles(ctx, a.branch) },
+    report,
+  };
 }
 // Whether anyone but the user's own handle, and not a bot, has reviewed or commented on PR n: the line
 // between §3 pr-conflict-unreviewed and pr-conflict-reviewed, read as a draft's is (undraft.mjs). Unread,
