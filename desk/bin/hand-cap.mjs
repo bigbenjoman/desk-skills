@@ -1,9 +1,10 @@
 // The machine's worker cap (the machine profile's autopilot-concurrency) lowered on purpose: set by hand
 // with `desk-env machine set`, so its row's Why is an override (machine.mjs isOverride) that
 // worker-cap-adjust did not write. A pass held only by that cap is a hold the person chose, not a stall:
-// the repo-stalled check raises nothing for it (repo-stall.mjs stallOf), the pass's why-idle line names
-// the cap and its note (pass/report.mjs whyIdle), and a promised flow that needs a spawn reads it as the
-// cause rather than a broken flow, for the tickets that pass refused a local slot (promises.mjs `spawns`).
+// the repo-stalled check raises nothing for it unless a worker flagged NOT PROGRESSING holds a slot
+// (repo-stall.mjs stallOf), the pass's why-idle line names the cap and its note (pass/report.mjs whyIdle),
+// and a promised flow that needs a spawn reads it as the cause rather than a broken flow, for the tickets
+// that pass refused a local slot (promises.mjs `spawns`).
 // A cap worker-cap-adjust lowered, and a machine held by its memory ceiling, are neither.
 import * as E from './desk-env.mjs';
 import { isOverride } from './machine.mjs';
