@@ -45,8 +45,8 @@ export function askCovered(at, key, over, now = Date.now(), { approvedLaneC = fa
   const state = repoStateOf(at);
   const text = `${key} is ${coveredWhy(over)}${deliveredText(over)}. Build it anyway (then /desk-admit ${key} again admits it), narrow it to ${restOf(over)} (answer narrow, then edit the ticket: desk admits it again once it is edited), or drop it?`;
   for (const a of readAsks(state)) if (isCoveredAsk(key, a.text) && a.text !== text) removeAsk(state, a.id);
-  const choice = { options: COVERED_CHOICES, ...(over.delivered ? { recommended: 'drop', never_default: NEVER_DROPS } : {}) };
-  return addAsk(state, text, now, { until: [key], settles: 'admit', choice, approvedLaneC });
+  const advice = over.delivered ? { recommended: 'drop', never_default: NEVER_DROPS } : {};
+  return addAsk(state, text, now, { until: [key], settles: 'admit', choice: { options: COVERED_CHOICES, ...advice }, approvedLaneC });
 }
 
 // The park a route that seeds or admits a ticket straight into a queue gives a mostly covered one, or
