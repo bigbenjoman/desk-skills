@@ -24,7 +24,7 @@ export function conflictShown(t) {
 export const conflictLeft = (t) => (inFlight(t) ? null : conflictShown(t));
 
 // Whether `text` names file `f` as a whole path: web/package.json does not name package.json.
-export const namesFile = (text, f) => text.split(f).some((before, i, parts) => i < parts.length - 1
+const namesFile = (text, f) => text.split(f).some((before, i, parts) => i < parts.length - 1
   && /(?:^|[\s,;:"'`(])$/.test(before) && /^[.?!]*(?:[\s,;:"'`)]|$)/.test(parts[i + 1]));
 
 // `need` (desk-q-model.mjs prNeed) of a PR with a conflict no try is left for: the person's, whatever else
@@ -38,6 +38,14 @@ export function withConflict(t, need, base = 'its base') {
   const said = need.segs.map((s) => s[0]).join('');
   const add = !/\bconflict/i.test(said) ? text : !files.every((f) => namesFile(said, f)) ? `conflicts in ${files.join(', ')}` : null;
   return add ? { ...need, segs: [...need.segs, [` · ${add}`, FAIL]] } : need;
+}
+// The same for needs-you's PR item `item` of ticket t (needs-you.mjs itemOf): its need gains the conflict and
+// its files where another reason leads and leaves them out. It is put off by its words without them, so a
+// conflict that comes, goes or moves to other files brings nothing back.
+export function withConflictFiles(t, item, base) {
+  const files = conflictShown(t) ?? [];
+  if (!files.length || (/\bconflict/i.test(item.need) && files.every((f) => namesFile(item.need, f)))) return item;
+  return { ...item, putOffNeed: item.putOffNeed ?? item.rawNeed ?? item.need, need: `${item.need}${/[.?!]$/.test(item.need) ? '' : '.'} It is also in conflict with ${base ?? 'its base'} in ${files.join(', ')}: resolve that on its branch too.` };
 }
 
 // A draft's undraft record that says it has a merge conflict with its base (undraft.mjs undraftCall).
