@@ -530,7 +530,7 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
   t('DS-1971 AC2 each person\'s approvals are a step of their own, with its own counts', repo('acme__gate').path.map((s) => [s.who, s.items, s.frees.count, s.frees.closes.length]).sort(),
     [['Dana Other', ['#81', '#82'], 3, 2], ['Sam Person', ['#83', '#84'], 3, 2]]);
   t('DS-1971 AC1 an approval config names no one for is not put to the person', roots('acme__solo'), [['#91', 'owner unknown', 'approve']]);
-  t('DS-1971 a stalled merge on another person\'s ticket names them on the map too', repo('acme__line').roots.filter((x) => x.kind === 'pr').map((x) => [x.who, x.action]), [['Robin Else', `merge #97: ${stalled}`]]);
+  t('DS-1971 a stalled merge on another person\'s ticket names them on the map too', repo('acme__line').roots.filter((x) => x.kind === 'pr').map((x) => [x.who, x.action]), [['Robin Else', `merge #97, pinned to its head (node ~/.claude/desk/bin/gate.mjs may-arm 97 --merge --repo acme/line && gh pr merge 97 --repo acme/line --match-head-commit <sha>): ${stalled}`]]);
   // needs-you's own items beside both, so the list cannot agree only by taking the map's word.
   const onItems = collect({ reads: null }).items.filter((i) => REPOS.includes(i.r.slug)).map((i) => [i.r.slug, `#${itemPr(i) || i.promotionOwner}`, i.theirs ? i.owner ?? 'owner unknown' : null]).filter(([, pr]) => /^#\d+$/.test(pr)).sort();
   const onMap = view.repos.flatMap((r) => r.roots.filter((x) => ['pr', 'epic-pr'].includes(x.kind)).map((x) => [r.slug, x.key, x.who === r.me ? null : x.who])).sort();
@@ -582,9 +582,10 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
   t('DS-1816 AC1 a check with one step on production, by its words or its row, is named too', of(list(at, { items: mixed, unowned: () => true, claimed: (m) => m.kind === 'ticket' }), 'prod-owner').map((g) => g.members[0].detail), ['3 items wait on it with no session on them (A-25, A-26, A-27)']);
   t('DS-1816 AC5 no production step is one desk may take, even after a yes', map(at).repos.flatMap((r) => r.roots).filter((r) => r.act === 'prod').map((r) => r.desk_may_act), ['no', 'no']);
   const bumps = (slug) => (slug === 'acme__app' ? [{ number: 40, title: 'Bump react from 17.0.2 to 18.0.0', createdAt: '2026-12-19T10:00:00Z', act: 'bump' }, { number: 41, title: 'Bump the npm group with 3 updates', createdAt: '2026-12-18T10:00:00Z', act: 'bump' }] : []);
+  const how = (n) => ` (to merge it, pinned to its head: node ~/.claude/desk/bin/gate.mjs may-arm ${n} --merge --repo acme/app && gh pr merge ${n} --repo acme/app --match-head-commit <sha>)`;
   t('DS-1816 AC4 major Dependabot PRs are one group', askLines(group(list(at, { bumps }), 'bump')), [
-    'one round of Dependabot PRs desk never merges: PR #40 (app), PR #41 (app). Recommended: read what each one changes, then merge or close it on GitHub.',
-    'PR #40 (app): Bump react from 17.0.2 to 18.0.0', 'PR #41 (app): Bump the npm group with 3 updates']);
+    'one round of Dependabot PRs desk never merges: PR #40 (app), PR #41 (app). Recommended: read what each one changes, then close it, or merge it with the command given for each, which refuses while Codex has still to read its head.',
+    `PR #40 (app): Bump react from 17.0.2 to 18.0.0${how(40)}`, `PR #41 (app): Bump the npm group with 3 updates${how(41)}`]);
 }
 {
   // Over a real queue and config: the row the answer is written to, and the PRs the last pass listed.

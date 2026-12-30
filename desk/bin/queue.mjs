@@ -220,6 +220,7 @@ import {
   stuckAtHead,
   stuckFindings,
 } from './fix-tries.mjs';
+import { pinnedMerge } from './gate.mjs';
 import {
   gapPlacesAt,
   gateRows,
@@ -2649,7 +2650,7 @@ switch (cmd) {
       lines.push(`the merge driver merges PR #${pr} once it is green; ${after}`);
     } else {
       needsPerson = true;
-      lines.push(`${merger.rows}: merge PR #${pr} yourself once it is green, pinned to its head (gh pr merge ${pr} --repo ${repo} --match-head-commit <sha>); ${after}`);
+      lines.push(`${merger.rows}: merge PR #${pr} yourself once it is green, ${pinnedMerge(pr, repo)}; ${after}`);
     }
     console.log(lines.join('\n'));
     if (needsPerson) process.exitCode = EXIT.SHOW_PERSON;

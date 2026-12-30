@@ -4,8 +4,6 @@ import { chmodSync, writeFileSync, readFileSync, readdirSync, mkdirSync } from '
 import { dirname, join } from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { runSteps } from '../desk/bin/pass/run-phase.mjs';
-import { decideFixTries } from '../desk/bin/pass/fix-tries.mjs';
 import { decideUndraft } from '../desk/bin/pass/undraft.mjs';
 import { fixTryQuote } from '../desk/bin/pass/shared.mjs';
 import { lateFix, instructionFix, fixBrief, fixTask } from '../desk/bin/fix-tries.mjs';
@@ -17,13 +15,13 @@ import { LEDGER_BEGIN } from '../desk/bin/ledger.mjs';
 import { ACCEPT_TEXT } from '../desk/bin/accept-gaps.mjs';
 import { commentBody, handBody } from '../desk/bin/feedback-options.mjs';
 import { remind } from '../desk/bin/needs-you-waiting.mjs';
+import { ALL_ZERO, driveFixTries, driveUndraft, fixReads, fixSnap, undraftSnap } from './pass_steps_setup.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
 
 const HEAD = 'a'.repeat(40);
-const ALL_ZERO = 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0';
 const marker = (counts, sha = HEAD) => `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${sha} ${counts} vendor=codex-cross round=1 -->\nclean`;
 // A review at HEAD that left one gap, with its places line, and that gap's entry in a fix's gap_lists.
 const EVERY = 'AC1: "the pass makes no such call" — src/a.mjs:4 still makes one';
@@ -80,17 +78,14 @@ t('the threads read asks for the PR author and its comments', /author\{login\}/.
 // AC1 through the pass's fix tries step: a green, clean ready PR with a late P1 is requeued, not put to the person.
 {
   const GATE = { required: ['tests'], advisory: [] };
-  const s = { undrafted: [{ t: { key: 'T-1', state: 'done', branch: 'task/T-1', result: { pr: 2409 } }, s: { pr: 2409, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeState: 'CLEAN', head: HEAD, checks: [{ name: 'tests', status: 'completed', conclusion: 'success', runId: '1' }] } }],
-    rowErrors: [], dry: false, base: 'main', reviewer: null, gate: GATE, stateChecks: [], conflictRows: {}, feedbackFirst: true, judgement: 'no' };
+  const s = fixSnap([[{ key: 'T-1', state: 'done', branch: 'task/T-1', result: { pr: 2409 } }, { pr: 2409, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeState: 'CLEAN', head: HEAD, checks: [{ name: 'tests', status: 'completed', conclusion: 'success', runId: '1' }] }]], { judgement: 'no' });
   const fb = readThreads(payload({ comments: [comment('C-late', 'codex', '2026-12-09T11:00:00Z', P1)] }), { handle: 'desk-bot', clean: ALL_ZERO });
-  const reads = { ctx: { repo: 'o/r', base: 'main', ...GATE, operator: [], builds: [], premerge: [], stateChecks: [], reruns: () => 0, cooledDown: true, waived: () => false }, baseMerge: () => false,
-    moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => false }), comments: () => [], atHead: () => ({ clean: true }), verdict: () => ({ clean: true }) };
-  const handlers = { reads: () => reads, feedback: () => ({ ...fb, payload: {} }), 'gate-hold': () => null, apply: () => 'requeued', out: () => null, report: () => null, set: () => null, 'external-seen': () => null };
-  const report = { failed: [] };
-  const as = runSteps({ name: 'fix tries', snapshot: () => s, decide: decideFixTries, handlers, report });
+  const reads = fixReads({ repo: 'o/r', base: 'main', ...GATE, operator: [], builds: [], premerge: [], stateChecks: [], reruns: () => 0, cooledDown: true, waived: () => false },
+    { atHead: () => ({ clean: true }), verdict: () => ({ clean: true }) });
+  const { actions: as, failed } = driveFixTries(s, { reads, feedback: { ...fb, payload: {} }, apply: 'requeued' });
   const applied = as.filter((a) => a.type === 'apply');
   t('AC1 the pass sends the ticket to a fix try on its PR', j(applied.map((a) => [a.call.call, a.call.fix?.kind, a.call.fix?.from])), j([['requeue', 'instruction', 'review']]));
-  t('AC1 and puts nothing to the person', as.filter((a) => a.type === 'report').length + report.failed.length, 0);
+  t('AC1 and puts nothing to the person', as.filter((a) => a.type === 'report').length + failed.length, 0);
 }
 
 // AC1: the merge driver holds a PR while an instruction fix is open (merge-driver.sh instruction_held, proven in
@@ -154,19 +149,10 @@ t('AC1 every route sends the kind the merge driver holds on', j(['review', 'redr
   const ticket = (fields = {}) => ({ key: 'A', state: 'done', branch: 'task/A', result: { pr: 701 }, undraft: { call: 'ready', pr: 701 }, ...fields });
   const view = { headRefOid: HEAD, headRefName: 'task/A', baseRefName: 'main', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', body: '', comments,
     reviews: [{ id: 'R1', author: { login: 'ben' }, body: marker(ALL_ZERO), commit: { oid: HEAD } }], statusCheckRollup: [{ name: 'tests', status: 'COMPLETED', conclusion: 'SUCCESS' }] };
-  const snap = (tk) => ({ drafts: [{ t: tk, s: { pr: 701, state: 'OPEN', isDraft: true, head: HEAD, base: 'main', checks: [] } }], spine: null, dry: false, at: '2026-12-09T12:00:00Z', repo: 'o/r', base: 'main',
-    cfg: { perm: 'yes', permKey: 'pr-ready', approved: false, rerun: 'yes', localReview: '/desk-review', clean: ALL_ZERO, judgement: 'no', conflictUnreviewed: 'no', conflictReviewed: 'no', handle: 'ben', required: ['tests'], advisory: [], stateChecks: [], builds: [], evidence: null, upload: 'no' },
-    gates: { required: ['tests'], advisory: [] }, evidenceErrors: null, buildErrors: [], fixRowErrors: [], clearsRows: {}, failureClass: false, gatedByReviewer: () => false,
-    reads: { untriggered: () => ({}), runOf: () => null, fault: () => null, stale: () => ({}), baseMoves: () => ({ carry: () => false, scope: () => null, baseMerge: () => false, behind: () => null }),
-      driver: () => ({ reruns: () => 0, rerunsOk: () => 0, cancels: () => 0, cooledDown: true }), built: () => null, evidenceRun: () => null, missingShots: () => [], shotDir: () => '/s', baseReads: () => ({}), reviewComments: () => ({ comments: [] }) } });
+  const snap = (tk) => undraftSnap([{ t: tk, s: { pr: 701, state: 'OPEN', isDraft: true, head: HEAD, base: 'main', checks: [] } }], { at: '2026-12-09T12:00:00Z' });
   const drive = (tk, events, seen = view, cfg = {}, carry = () => false, s = snap(tk)) => {
-    const TYPES = ['pr-view', 'events', 'cancel', 'build', 'rebuilt', 'evidence', 'ready', 'comment', 'update-branch', 'pr-files', 'conflict-files', 'base-at',
-      'set', 'report', 'out', 'set-batch', 'apply-fix', 'take', 'gate-hold', 'upload', 'rerun-draft', 'carried', 'record-carry', 'verdict-read', 'note', 'undraft-error', 'evidence-failures', 'body-note'];
-    const answer = (type, a) => (type === 'pr-view' ? seen : type === 'events' ? events : ['cancel', 'build', 'rebuilt', 'evidence'].includes(type) ? a.rec
-      : ['ready', 'comment', 'update-branch'].includes(type) ? { ok: true, out: '' } : null);
-    const handlers = Object.fromEntries(TYPES.map((type) => [type, (a) => answer(type, a)]));
     const reads = { ...s.reads, baseMoves: (...a) => ({ ...s.reads.baseMoves(...a), carry }) };
-    return runSteps({ name: 'undraft', snapshot: () => ({ ...s, reads, cfg: { ...s.cfg, ...cfg } }), decide: decideUndraft, handlers, report: { failed: [] } });
+    return driveUndraft(decideUndraft, { ...s, reads, cfg: { ...s.cfg, ...cfg } }, { 'pr-view': seen, events }).actions;
   };
   const held = { hold: { why: 'it was put back to draft by orchestrator', action: 'undraft #701' }, redrafts, marked: MARKED };
   const as = drive(ticket(), held);

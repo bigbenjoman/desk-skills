@@ -122,11 +122,14 @@
 //     or, when §4 Merge holds or a design directory are set and neither gh nor git gives the files (or,
 //     for design files, the folders the default branch tracks),
 //     only { number, sha, base, autoMerge, holdsApply, designUnchecked, autoMergeHold, unevaluated: why }
-//   node gate.mjs may-arm [<number>]   exit 0 where a session may arm GitHub's auto-merge, or 3 with
+//   node gate.mjs may-arm [<number> [--merge] [--repo owner/name]]   exit 0 where a session may arm GitHub's auto-merge, or 3 with
 //     autoMergeHold's why on stderr: desk-ticket Stage 7's arming command runs it before `gh pr merge
 //     --auto`. Given PR <number>, it also refuses (3, the why on stderr) where that PR is a batch's open
 //     promotion or epic PR, in DESK_QUEUE's batch or any live batch of the repo (desk-env repoQueueFiles), that batch-state.mjs promotionReadiness
-//     does not call ready: the merge driver disarms the same PR on the same answer
+//     does not call ready: the merge driver disarms the same PR on the same answer; and (3 too) where its
+//     clean review ran with no Codex seat in a repo Codex reviews (seatHold). --merge asks that alone, for a
+//     session's own merge, which none of the rest is about. 1 where the PR's reviews, or whether Codex reviews
+//     the repo, cannot be read, and where --repo names a repo this checkout is not
 //   node gate.mjs design-files <number> [--repo owner/name] | design-files --local [--base <branch>]
 //     the PR's (or HEAD's, against origin/<base>, §0 Default branch by default) files under §2 Design
 //     canvases directory it adds or changes outside the folders §0 Default branch tracks: each printed,
@@ -1281,6 +1284,38 @@ export const readRunJobs = (repo, id) => {
   const r = JSON.parse(gh(['api', `repos/${repo}/actions/runs/${id}/jobs?filter=latest&per_page=100`]));
   return Array.isArray(r?.jobs) && Number(r.total_count) <= r.jobs.length ? r.jobs : null;
 };
+// Why PR n may not merge for want of a Codex seat, or null: its latest desk review, whichever of its commits it
+// is posted at, is clean and ran with none (undraft.mjs unseatedWhy). Read live; throws when gh cannot give it, or
+// whether Codex reviews the repo cannot be read.
+async function seatHold(E, n, repo) {
+  // Imported here, not at the top: both reach modules that import this one.
+  const { codexReviews, reviewerUnread } = await import('./codex-seat.mjs');
+  try { if (!codexReviews()) return null; } catch (e) { throw new Error(`PR #${n} is held: ${reviewerUnread(e)}`); }
+  const { unseatedWhy } = await import('./undraft.mjs');
+  const { verdictHandle } = await import('./pass/shared.mjs');
+  const { readSettled } = await import('./moved-out.mjs');
+  const { confirmPr } = await import('./gh-confirm.mjs');
+  const pr = confirmPr(repo, n, { reviews: true });
+  if (!pr?.head) throw new Error(`PR #${n}'s reviews could not be read from GitHub`);
+  // A cloud ticket's PR may have its review under its session's login, as the merge driver reads it. A queue
+  // that cannot be read holds no ticket of it.
+  const tickets = E.repoQueueFiles({ archived: false }).flatMap((f) => { try { return Object.values(readSettled(f).tickets ?? {}); } catch { return []; } });
+  const logins = verdictHandle(tickets.find((t) => Number(t.cloud?.pr) === Number(n)), n, E.verdictLogins(), pr.reviews);
+  return unseatedWhy(pr.reviews, logins, pr.head, E.configValue('clean-verdict'));
+}
+// The repo may-arm reads: this checkout's, whose config and queues say what holds the PR. Throws where --repo
+// names another, as those would be another repo's.
+function ownRepo(E, asked) {
+  const here = [E.ghRepo, () => E.configValue('gh-repo')].flatMap((read) => { try { return read() ?? []; } catch { return []; } });
+  if (asked && !here.some((r) => E.sameRepo(r, asked))) throw new Error(`this folder is ${here[0] ? `${here[0]}'s` : 'in no repo desk knows'}, not ${asked}'s, so what holds its PR cannot be read here: run it in ${asked}'s checkout`);
+  return asked ?? here[0];
+}
+// The merge of PR n desk prints for a person or a session to run: pinned to its head, and refused first by
+// seatHold (may-arm --merge) while its clean review ran with no Codex seat, and in any other repo's checkout.
+export const mergeCommand = (n, repo, { head = '<sha>', method = null } = {}) =>
+  `node ~/.claude/desk/bin/gate.mjs may-arm ${n} --merge --repo ${repo} && gh pr merge ${n} --repo ${repo}${method ? ` --${method}` : ''} --match-head-commit ${head}`;
+// The same command as the words that end an ask to merge PR n: `merge it, <these>`.
+export const pinnedMerge = (n, repo, how) => `pinned to its head (${mergeCommand(n, repo, how)})`;
 // PR n's `gh pr view --json <fields>`: the GitHub mirror's copy with mirror reads on (mirror/reads.mjs
 // prRead), its `read` 'mirror'; else a live read, its `read` 'live', compared in shadow (with
 // `shadowExtra`'s fields asked as well while the shadow is active). A copy too old to decide on throws,
@@ -1454,9 +1489,14 @@ export const SUBCOMMANDS = {
       // The check a session's arming command runs first: it refuses while §4 Merge extra checks names a
       // check, and, given the PR, while it is a batch's promotion or epic PR whose children are not all
       // through (promotionReadiness): GitHub would merge a half-finished epic once its required checks pass.
-      const n = rest[0];
-      if (n != null && !/^\d+$/.test(n)) throw new Error('usage: gate.mjs may-arm [<number>]');
+      // Both it and, with --merge, a session's own merge are refused while the PR's clean review ran with no
+      // Codex seat, as the merge driver holds it.
+      const [n, ...flags] = rest, merge = flags[0] === '--merge', named = flags.slice(merge ? 1 : 0), asked = optOf(named, '--repo');
+      if ((n != null && !/^\d+$/.test(n)) || (named.length && !(named.length === 2 && named[0] === '--repo' && asked))) throw new Error('usage: gate.mjs may-arm [<number> [--merge] [--repo owner/name]]');
       const { E, required, extra } = await loadConfigLists();
+      const unseated = n == null ? null : await seatHold(E, n, ownRepo(E, asked));
+      if (unseated) { console.error(`gate.mjs may-arm: not ${merge ? 'merging' : 'arming auto-merge'}: ${unseated}; run desk-review on that head again, with a Codex seat, and post it first`); process.exit(3); }
+      if (merge) return;
       const why = autoMergeHold({ required, extra });
       if (why) { console.error(`gate.mjs may-arm: not arming auto-merge: ${why}; undraft only and leave the merge to the merge driver, or merge once gate.mjs pr reads pass`); process.exit(3); }
       if (n != null) {
@@ -1581,12 +1621,11 @@ export const SUBCOMMANDS = {
     undo: (rest) => phaseGate('undo', rest),
 };
 
-if (isMain(import.meta.url, process.argv[1])) {
-  const [cmd, ...rest] = process.argv.slice(2);
+async function main([cmd, ...rest]) {
   try {
     if (Object.hasOwn(SUBCOMMANDS, cmd)) await SUBCOMMANDS[cmd](rest);
     else {
-      console.error('usage: gate.mjs pr <number> [--repo owner/name] | gate.mjs held <number> | gate.mjs holds <file> | gate.mjs hold-kind [<item>…] | gate.mjs flaky | gate.mjs state | gate.mjs why <job id> | gate.mjs design-files <number>|--local [--base <branch>] | gate.mjs offline-record <state dir> <seen file> | gate.mjs decide <gate> [--dry] | gate.mjs undo <gate>');
+      console.error('usage: gate.mjs pr <number> [--repo owner/name] | gate.mjs may-arm [<number> [--merge] [--repo owner/name]] | gate.mjs held <number> | gate.mjs holds <file> | gate.mjs hold-kind [<item>…] | gate.mjs flaky | gate.mjs state | gate.mjs why <job id> | gate.mjs design-files <number>|--local [--base <branch>] | gate.mjs offline-record <state dir> <seen file> | gate.mjs decide <gate> [--dry] | gate.mjs undo <gate>');
       process.exit(2);
     }
   } catch (e) {
@@ -1594,3 +1633,6 @@ if (isMain(import.meta.url, process.argv[1])) {
     process.exit(1);
   }
 }
+// Not awaited: a module a subcommand imports may import this one (undraft.mjs, for may-arm), which must have
+// finished evaluating.
+if (isMain(import.meta.url, process.argv[1])) main(process.argv.slice(2));

@@ -642,8 +642,9 @@ function stallContext(...tickets) {
   const run = (stalls) => runStalls(ctx, { stalls, seen, wake: () => {}, now: NOW, read: () => liveRead({ reviewed: true }) });
   const lines = run([x]);
   t('DS-1798 AC3 a clean live read sends no worker and records Needs you with the driver\'s reason', j([requeues.length, seen[x.pr].outcome?.kind, ticket.merge_stall?.said, lines.join('\n').includes(x.said)]), j([0, 'needs-you', x.said, true]));
-  const items = () => mergeStallItems([{ q: { tickets: { [x.key]: ticket } }, stateDir: '/state' }]);
+  const items = () => mergeStallItems([{ slug: 'acme__w', q: { tickets: { [x.key]: ticket } }, stateDir: '/state' }]);
   t('DS-1798 AC3 Needs you lists the stalled PR and the driver\'s own last word', j(items().map((i) => [i.t.key, i.item.kind, i.item.need.includes(x.said)])), j([[`merge-stall:${x.key}`, 'merge-stall', true]]));
+  t('and gives the merge that refuses until Codex has read its head', items()[0].item.need.includes(`Merge it yourself, pinned to its head (node ~/.claude/desk/bin/gate.mjs may-arm ${x.pr} --merge --repo acme/w && gh pr merge ${x.pr} --repo acme/w --match-head-commit <sha>), or `), true);
   ticket.pr_status.head = 'b'.repeat(40);
   t('DS-1798 AC3 a new head takes it off', items().length, 0);
   ticket.pr_status.head = HEAD;
@@ -721,7 +722,7 @@ function stallContext(...tickets) {
   t('DS-1798 DS-1929 an update the driver just asked for clears them, as any hold does', j(mergeStalls({ tickets: [ticket], said: said(`#${x.pr} green at ${short}, but main changed a.mjs since its checks ran at bbbbbbbbb -> gh pr update-branch (new head and fresh checks follow)`), seen, now: NOW, green })), j({ seen: { [x.pr]: { head: short, since: x.since, left: [HEAD] } }, stalls: [] }));
   const kept = run(liveRead({ head: NEW, reviewed: true }));
   t('DS-1798 DS-1929 the heads it moved off are kept with its outcome', j([kept.left, kept.outcome?.kind]), j([[HEAD], 'needs-you']));
-  const items = (head) => mergeStallItems([{ q: { tickets: { [x.key]: { ...ticket, pr_status: { ...ticket.pr_status, head } } } }, stateDir: '/state' }]).length;
+  const items = (head) => mergeStallItems([{ slug: 'acme__w', q: { tickets: { [x.key]: { ...ticket, pr_status: { ...ticket.pr_status, head } } } }, stateDir: '/state' }]).length;
   t('DS-1798 DS-1929 Needs you lists it while the status is at the head it left, or at its own in full, and not at another', j([HEAD, NEW, 'd'.repeat(40)].map(items)), j([1, 1, 0]));
   const sent = { ...stallTicket(x) };
   run(liveRead({ head: NEW, skipped: ['tests'] }), sent);
@@ -738,7 +739,7 @@ function stallContext(...tickets) {
   const { ctx, requeues } = stallContext(waiting);
   const seen = { 'front:2700': { head: null, since: x.since } };
   runStalls(ctx, { stalls: [x], seen, wake: () => {}, now: NOW, read: () => liveRead({ mergeState: 'BEHIND', head: HEAD }) });
-  const [item] = mergeStallItems([{ q: { tickets: { 'W-1': waiting } }, stateDir: '/state' }]);
+  const [item] = mergeStallItems([{ slug: 'acme__w', q: { tickets: { 'W-1': waiting } }, stateDir: '/state' }]);
   t('DS-1798 a front no ticket has is listed under the one waiting behind it, and no worker is sent', j([requeues.length, seen['front:2700'].outcome?.kind, Object.keys(seen), item?.item.pr, /^PR #2700, which no ticket of this batch has, has been first in the merge order since .* with #2701 waiting behind it/.test(item?.item.need)]), j([0, 'needs-you', ['front:2700'], 2700, true]));
 }
 

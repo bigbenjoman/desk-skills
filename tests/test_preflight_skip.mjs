@@ -526,16 +526,23 @@ say('reply', result(GOOD));
   const TEMPLATE = codexCfg('codex-template', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600');
   const LISTED = codexCfg('codex-listed', 'finder=gpt-5.6-sol:medium refuter=default:low timeout=600');
   const codexEnv = { CODEX_HOME: codexHome, DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md') };
+  writeFileSync(cache, JSON.stringify({ models: ['gpt-reserve', 'codex-auto-review'].map((slug) => ({ slug })) }));
   r = preflight({ ...codexEnv, DESK_CONFIG: TEMPLATE });
-  t('DS-1481 AC1 a Codex review model the catalog omits refuses the spawn, with no call made', [r.status, r.calls.length, existsSync(join(T, 'codex-calls')), /refusing to spawn/.test(r.out)], [1, 0, false, true]);
-  t('DS-1481 AC1 naming the row, each role, the model and the models the login offers', ['finder', 'refuter'].map((role) => r.out.includes(`CODEXCAT FAIL     (config §3b Codex review (codex-models) ${role} model gpt-6.1-sol is not in this Codex login's catalog (${cache}), which offers gpt-reserve, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, codex-auto-review)`)), [true, true]);
+  t('DS-1481 AC1 a Codex review model the catalog omits, with none to stand in, refuses the spawn, with no call made', [r.status, r.calls.length, existsSync(join(T, 'codex-calls')), /refusing to spawn/.test(r.out)], [1, 0, false, true]);
+  t('DS-1481 AC1 naming the row, each role, the model and the models the login offers', ['finder', 'refuter'].map((role) => r.out.includes(`CODEXCAT FAIL     (config §3b Codex review (codex-models) ${role} model gpt-6.1-sol is not in this Codex login's catalog (${cache}), which offers gpt-reserve, codex-auto-review)`)), [true, true]);
   // A ticket that codes on a Codex subscription is refused the same way, before its Codex coding
-  // worker's own preflight (codex-worker.mjs) makes any call.
+  // worker's own preflight (codex-worker.mjs) makes any call: here its login lists the coding model, which
+  // could stand in, so the review row names a listed model desk cannot verify.
+  cpSync(join(root, 'tests', 'fixtures', 'codex_models_cache.json'), cache);
+  const UNVERIFIED = codexCfg('codex-unverified', 'finder=gpt-reserve:medium refuter=gpt-reserve:low timeout=600');
   const codingSubs = join(T, 'codex-coding-subscriptions.md');
   writeFileSync(codingSubs, `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| codex | pro | ${codexHome} | default |\n\n| Coding default |\n|---|\n| codex pro |\n`);
-  r = preflight({ ...codexEnv, DESK_SUBSCRIPTIONS: codingSubs, DESK_CONFIG: TEMPLATE, AUTOPILOT_MODEL: 'gpt-5.6-sol', AUTOPILOT_CODEX_HOME: codexHome, AUTOPILOT_CODEX_SUB: 'pro' });
-  t('DS-1481 AC1 a ticket coding on a Codex subscription is refused too, before its Codex worker\'s preflight runs', [r.status, existsSync(join(T, 'codex-calls')), /runner=codex/.test(r.out), /refusing to spawn/.test(r.out), r.out.includes('CODEXCAT FAIL     (config §3b Codex review (codex-models) finder model gpt-6.1-sol')], [1, false, false, true, true]);
+  r = preflight({ ...codexEnv, DESK_SUBSCRIPTIONS: codingSubs, DESK_CONFIG: UNVERIFIED, AUTOPILOT_MODEL: 'gpt-5.6-sol', AUTOPILOT_CODEX_HOME: codexHome, AUTOPILOT_CODEX_SUB: 'pro' });
+  t('DS-1481 AC1 a ticket coding on a Codex subscription is refused too, before its Codex worker\'s preflight runs', [r.status, existsSync(join(T, 'codex-calls')), /runner=codex/.test(r.out), /refusing to spawn/.test(r.out), r.out.includes('CODEXCAT FAIL     (config §3b Codex review (codex-models) finder model gpt-reserve cannot be verified)')], [1, false, false, true, true]);
   const codexOk = result(GOOD.replace('CODEX=BLOCKED', 'CODEX=OK'));
+  say('reply.first', codexOk);
+  r = preflight({ ...codexEnv, DESK_CONFIG: TEMPLATE });
+  t('DS-2107 AC1 one another listed model stands in for starts the worker', [r.status, r.passed, /CODEXCAT ok {7}\(finder gpt-5\.6-sol in place of gpt-6\.1-sol/.test(r.out)], [0, true, true]);
   say('reply.first', codexOk);
   r = preflight({ ...codexEnv, DESK_CONFIG: LISTED });
   t('DS-1481 AC2 models the catalog lists pass the Codex check', [r.status, r.passed, /CODEXCAT ok {7}\(finder gpt-5\.6-sol, refuter default\)/.test(r.out)], [0, true, true]);

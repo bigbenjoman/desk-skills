@@ -249,8 +249,8 @@ ENV_RC=0; ENV_OUT="$(cd "$WT" && bash "$BIN/copy-env.sh" --existing 2>&1)" || EN
 # AUTOPILOT_ATTEMPT the pass's launch attempt this start is.
 CODEX_HOME_DIR=""
 CODEX_SUB=""
-# A Codex review model its login's catalog does not list refuses the spawn here, before any call, on
-# either runner and whatever the preflight lever skips (codex-catalog.mjs check, exit 78). Its line
+# A Codex review model its login's catalog does not list, with none there to stand in, refuses the spawn
+# here, before any call, on either runner and whatever the preflight lever skips (codex-catalog.mjs check, exit 78). Its line
 # otherwise joins the checks', a skipped preflight's and the Codex coding worker's preflight's too: ok,
 # or skipped where the catalog is unreadable and the seat runs at the login's own default model.
 CAT_LINES=""
