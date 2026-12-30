@@ -340,7 +340,6 @@ import {
 import {
   conflictTimes,
   conflictsPath,
-  importOnly,
   readConflicts,
   recentCount,
   repeatBaseConflicts,
@@ -801,6 +800,7 @@ import {
   conflictNowStep,
   fixReads,
   humanSeen,
+  importOnlyIn,
   liveNamed,
   logRepeat,
   readFeedback,
@@ -2078,7 +2078,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get lockWhy() { return lockWhy; },
   get baseOut() { return baseOut; },
   get mainGit() { return mainGit; },
-  get importOnlyIn() { return importOnlyIn; },
+  importOnlyIn: (branch, files) => importOnlyIn(CTX, branch, files),
   get CONFLICTS_FILE() { return CONFLICTS_FILE; },
   get QUEUE_FILE() { return QUEUE_FILE; },
   get SLOTS_SNAP() { return SLOTS_SNAP; },
@@ -8935,16 +8935,6 @@ PASS_CLOCK.mark('fix tries'); // -----------------------------------------------
 // recorded as stuck and put to the person: pass/fix-tries.mjs decides, and the handlers below read
 // git, gh and the driver's per-head rerun record, and write the queue. A §4 Check builds check gets its
 // build here as a draft's does (startCheckBuild); the effects are in pass/fix-tries-run.mjs.
-// Of `files`, those whose conflicts on `branch`'s merged tree are on import lines only
-// (conflict-record.mjs importOnly). A file git will not show is not.
-function importOnlyIn(branch, files) {
-  const tree = CONFLICT_TREES.get(branch)?.tree;
-  if (!tree) return [];
-  return files.filter((f) => {
-    const r = shOut('git', ['-C', MAIN, 'cat-file', 'blob', `${tree}:${f}`]);
-    return r.ok && importOnly(r.out);
-  });
-}
 // The files PR status s's head `head` conflicts on merged into its base's head `base` (fix-tries.mjs
 // confirmMergeable), [] where git merges them cleanly, null when it cannot say (a fetch or an object
 // missing).
