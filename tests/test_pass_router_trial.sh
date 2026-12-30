@@ -108,7 +108,7 @@ printf '{"timestamp":"%s","type":"event_msg","payload":{"type":"token_count","ra
 printf '#!/bin/sh\ncase "$1" in mcp) echo "[]" ;; --version) echo "codex-cli 0.177.4" ;; *) echo "Logged in" ;; esac\n' > "$T/stub/codex"; chmod +x "$T/stub/codex"
 sed "s/^| \`pr-images\`.*/&\n| \`codex-review\` | Send diffs to Codex | \`yes\` | \`yes\` |/" "$T/config.md" > "$T/config-cx.md"
 export DESK_CONFIG="$T/config-cx.md"
-sed "s|^echo \"\\\$1 trial=.*|&\necho \"\$1 codex=\${AUTOPILOT_CODEX_HOME:-} fix=\${AUTOPILOT_CODEX_FIX:-}\" >> \"$T/rt-codex\"|" "$T/desk/bin/spawn-worker.sh" > "$T/spawn-cx.sh" && mv "$T/spawn-cx.sh" "$T/desk/bin/spawn-worker.sh"
+sed "s#^echo \"\\\$1 trial=.*#&\necho \"\$1 codex=\${AUTOPILOT_CODEX_HOME:-} fix=\${AUTOPILOT_CODEX_FIX:-}\" >> \"$T/rt-codex\"#" "$T/desk/bin/spawn-worker.sh" > "$T/spawn-cx.sh" && mv "$T/spawn-cx.sh" "$T/desk/bin/spawn-worker.sh"
 node "$T/plan.mjs" codex || { echo "FAIL the Codex plan could not be made"; exit 1; }
 : > "$T/rt-codex"; only RT-1; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-2092 AC1 with no Claude-only report a Codex plan starts nothing: the repair starts as usual, saying which report is missing" 'grep -q "^RT-1 trial= model=opus" "$T/rt-starts" && said RT-1 | grep -q "started as usual: .*no finished report of a trial with Claude on both sides is kept in .*/model-router-pilot/reports" && [ ! -s "$LEDGER" ]'
