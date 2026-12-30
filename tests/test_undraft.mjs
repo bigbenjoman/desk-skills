@@ -315,13 +315,21 @@ t('DS-410 the workflows are read for the PR\'s base at its head, with its branch
 const fixed410 = basePr(FEAT, "[main, 'feat/**']");
 t('DS-410 negative control: a trigger that takes the base keeps today\'s call and words', `${fixed410?.call} | ${fixed410?.why} | ${fixed410?.action}`, 'checks | its checks are not green: required check "tests" has not reported | fix or re-run the checks on #770');
 // DS-1318: a draft held only by a review gate that never reported, with no verdict at its head, goes to a
-// review worker; with a clean verdict there it is still the person's check that is not green.
+// review worker; with a clean verdict there it leaves draft, as beside a red or pending one (DS-2096).
 {
   const GATE = '🔐 Review gate';
   const cfg1318 = { perm: 'yes', localReview: '/code-review', clean: 'no findings', handle: 'ben', required: ['tests', GATE], stateChecks: [{ name: GATE, kind: 'approval' }] };
   const draft1318 = (reviews, cfg = cfg1318) => undraftCall(tk, { number: 771, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: '', reviews, checks: green }, cfg);
   t('DS-1318 AC1 a draft held only by a review gate that never reported, no verdict: a review worker', draft1318([])?.call, 'review');
-  t('DS-1318 with a clean verdict at the head it is the person\'s as before', `${draft1318([review(marker(ALL_ZERO))])?.call} ${draft1318([review(marker(ALL_ZERO))])?.why}`, `checks its checks are not green: required check "${GATE}" has not reported`);
+  const cleanAt = [review(marker(ALL_ZERO))];
+  t('DS-2096 AC2 with a clean verdict at the head it leaves draft, whatever the kind of the gate', ['approval', 'external', null].map((kind) => draft1318(cleanAt, { ...cfg1318, stateChecks: [{ name: GATE, kind }] })?.call).join(), 'ready,ready,ready');
+  const asked = draft1318(cleanAt, { ...cfg1318, perm: 'no', permKey: 'pr-ready' });
+  t('DS-2096 AC2 or is the person\'s to undraft, naming the gate', `${asked?.act} ${asked?.why}`, `undraft it is clean, waiting only on §4 State checks (${GATE}), and config §3 pr-ready is "no"`);
+  t('DS-2096 negative control: a clean draft lacking a required code check too, or desk\'s own verdict check, stays held',
+    ['build', 'desk-review verdict'].map((name) => draft1318(cleanAt, { ...cfg1318, required: ['tests', GATE, name] })?.call).join(), 'checks,checks');
+  const based = (more) => undraftCall(tk, { number: 771, head: HEAD, base: FEAT, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: '', reviews: cleanAt, checks: green }, { ...cfg1318, ...more });
+  t('DS-2096 negative control: a gate no workflow runs on its base, or that a base sync starts, is held for that',
+    [based({ untriggered: () => ({ [GATE]: 'is never run on this base' }) }), based({ stale: () => ({ behind: { [GATE]: 'needs a sync' } }) })].map((c) => `${c?.call} ${c?.act}`).join(), 'person trigger,wait undefined');
   t('DS-1318 a bare state check missing is the person\'s as before', draft1318([], { ...cfg1318, stateChecks: [{ name: GATE, kind: null }] })?.call, 'checks');
 }
 read410.length = 0;
@@ -1323,6 +1331,21 @@ t('DS-576 and another login still is', humanReviewed({ reviews: [review('looks o
   t('DS-2096 AC2 named under §4 Advisory checks, it undrafts there too, but not where nothing else ran',
     [optPr([skip, report], { advisory: ['test-report'] }), optPr([skip, report, gate], { stateChecks, advisory: ['test-report'] }), optPr([report], { required: [], advisory: ['test-report'] })].map((c) => c?.call).join(), 'ready,ready,checks');
   t('DS-2096 negative control: skipped checks beside another red one do not undraft', optPr([skip, report, lint], { advisory: ['test-report'] })?.call, 'checks');
+  // The gate judges a required check whatever advisory says of it or its workflow, so CI skipping the rest never hides its red.
+  const both = { required: ['test-report'], advisory: ['test-report'] };
+  t('DS-2096 a red check both required and advisory holds the draft where CI skipped the rest, by name or by workflow',
+    [optPr([skip, report], both), optPr([skip, { ...report, workflow: 'Reports' }], { required: ['test-report'], advisory: ['Reports'] }), optPr([skip, report], { ...both, perm: 'no' })].map((c) => `${c?.call} ${c?.failing?.map((f) => f.name)}`).join(), Array(3).fill('checks test-report').join());
+  const advSkip = { name: 'lint', status: 'completed', conclusion: 'skipped', runId: 34 };
+  t('DS-2096 a clean draft whose only skipped checks are advisory still leaves draft, alone or beside a red advisory one',
+    [optPr([advSkip], { required: [], advisory: ['lint'] }), optPr([advSkip, report], { required: [], advisory: ['lint', 'test-report'] })].map((c) => c?.call).join(), 'ready,ready');
+  t('DS-2096 and one red beside only that is held by it alone, with another check to run', says(optPr([advSkip, report], { required: [], advisory: ['lint'] })), 'checks true undefined');
+  // A required review gate that never reported, beside the outage: held alone, but not where its run waits on something else.
+  const never = { stateChecks, required: ['tests', 'Review gate'] };
+  t('DS-2096 AC2 a clean draft whose red check is advisory undrafts beside a required gate that never reported', optPr([...green, report], { ...never, advisory: ['test-report'] })?.call, 'ready');
+  const onBase = (more) => undraftCall(tk, { number: 806, head: HEAD, base: 'feat/x', mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: '', reviews: [review(marker(ALL_ZERO))], checks: [...green, report] },
+    { perm: 'yes', localReview: '/code-review', clean: 'no findings', handle: 'ben', ...never, ...more });
+  t('DS-2096 AC2 it is not held alone beside a gate no workflow runs on its base, or a base sync or reopen starts, or desk\'s own verdict check never reported',
+    [onBase({}), onBase({ untriggered: () => { throw new Error('HTTP 502'); } }), onBase({ untriggered: () => ({ 'Review gate': 'x' }) }), onBase({ stale: () => ({ behind: { 'Review gate': 'x' } }) }), onBase({ stale: () => ({ reopen: { 'Review gate': 'x' } }) }), onBase({ required: ['tests', VERDICT_CHECK] })].map((c) => c?.alone).join(), 'true,true,,,,');
   // A review gate pending as a status has no run to time out, so it holds a clean draft no more than a red one.
   const pend = { name: 'Review gate', status: 'in_progress', conclusion: null, runId: null };
   const cut = { ...report, conclusion: 'cancelled' };
@@ -1332,6 +1355,9 @@ t('DS-576 and another login still is', humanReviewed({ reviews: [review('looks o
   t('DS-2096 named under §4 Required checks, the gate is no different', says(beside([...green, cut, pend], { required: ['tests', 'Review gate'], rerun: 'yes', reruns: () => 2 })), 'checks true undefined');
   t('DS-2096 AC2 a clean draft whose red check is advisory undrafts beside it, or is the person\'s, naming it',
     [beside([...green, report, pend], { advisory: ['test-report'] }), beside([...green, pend], { perm: 'no', permKey: 'pr-ready' })].map((c) => `${c?.call} ${/waiting only on §4 State checks \(Review gate\)/.test(c?.why ?? '')}`).join(), 'ready false,person true');
+  const second = { stateChecks: [...stateChecks, { name: 'Approval', kind: 'approval' }] };
+  t('DS-2096 nor beside a second gate that never reported, unless a required code check has not either',
+    [['tests', 'Approval'], ['tests', 'Approval', 'build']].map((required) => optPr([...green, pend], { ...second, required })?.call).join(), 'ready,wait');
   t('DS-2096 negative control: one with a run, any other pending check, a head with no verdict, or a head where nothing else reported waits as before',
     [beside([...green, cut, { ...pend, runId: 33 }], { rerun: 'yes' }), beside([...green, cut, { ...pend, name: 'Vercel' }], { rerun: 'yes' }), beside([...green, pend], { handle: 'someone-else' }), beside([pend])].map((c) => c?.call).join(), 'wait,wait,wait,wait');
 }

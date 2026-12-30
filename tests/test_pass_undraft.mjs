@@ -672,12 +672,17 @@ t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and eac
     ['cancelled, with no re-run granted', { conclusion: 'CANCELLED', cfg: { rerun: 'no' } }], ['timed out, with no re-run granted', { conclusion: 'TIMED_OUT', cfg: { rerun: 'no' } }],
     ['ended by its runner, with no re-run granted', { cfg: { rerun: 'no' }, reads: lost }], ['ended by its runner again after its re-run', { reads: rerunRan }], ...routes];
   const rests = [['the rest skipped on the draft', [skippedRest]], ['the rest skipped beside a red review gate', [skippedRest, red('Review gate', 7)]],
-    ['a review gate pending with no run', [green, pendingGate]], ['the rest skipped beside a pending review gate', [skippedRest, pendingGate]]];
-  const alike = (o, rest, rules, more = {}) => {
+    ['a review gate pending with no run', [green, pendingGate]], ['the rest skipped beside a pending review gate', [skippedRest, pendingGate]],
+    ['a required review gate that never reported', [green], { required: ['tests', 'Review gate'] }],
+    ['a required review gate that never reported beside one pending', [green, pendingGate], { required: ['tests', 'Approval'], stateChecks: [...STATE.stateChecks, { name: 'Approval', kind: 'approval' }] }],
+    ['only an advisory check skipped', [{ ...skippedRest, name: 'lint' }], { required: [], advisory: ['lint'] }]];
+  const alikeIn = (row) => (o, rest, rules, more = {}) => {
     const { conclusion = 'FAILURE', ...opts } = o;
-    return run(rules, { ...opts, rollup: [...rest, { ...red('Deploy preview', 9), conclusion }], cfg: { ...opts.cfg, ...STATE, ...more } });
+    return run(rules, { ...opts, rollup: [...rest, { ...red('Deploy preview', 9), conclusion }], cfg: { ...opts.cfg, ...STATE, ...row, ...more } });
   };
-  for (const [rest, others] of rests) {
+  const alike = alikeIn({});
+  for (const [rest, others, row = {}] of rests) {
+    const alike = alikeIn(row);
     const got = reds.map(([name, o]) => {
       const r = alike(o, others, { names: ['tests'] }), line = waits(r.as)[0] ?? '';
       const ok = waits(r.as).length === 1 && line.split('. To clear it instead: ')[0].replace(/\. Beside that, .*(?=\. List )/, '') === twoWays
@@ -687,8 +692,11 @@ t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and eac
     t(`DS-2096 AC1 AC2 AC3 with ${rest}, each way the check is red is put to the person the same way`, j(got.filter(Boolean)), '[]');
     t(`DS-2096 AC6 with ${rest}, unread rules are said each way`, reds.filter(([, o]) => !lines(alike(o, others, { unread: 'HTTP 502' }).as).some((l) => /could not be read \(HTTP 502\)/.test(l))).map(([name]) => name).join(), '');
     t(`DS-2096 AC5 with ${rest}, a required check is not put to the person as optional`, reds.filter(([, o]) => alike(o, others, { names: ['Deploy preview'] }).rec.not_required).map(([name]) => name).join(), '');
-    t(`DS-2096 AC2 with ${rest}, listing the check as advisory does let the draft through`, alike({}, others, { names: ['tests'] }, { advisory: ['Deploy preview'] }).as.some((a) => a.type === 'ready'), true);
+    t(`DS-2096 AC2 with ${rest}, listing the check as advisory does let the draft through`, alike({}, others, { names: ['tests'] }, { advisory: [...(row.advisory ?? []), 'Deploy preview'] }).as.some((a) => a.type === 'ready'), true);
   }
+  const listed = alike({}, [{ ...skippedRest, name: 'lint' }], { names: ['tests'] }, { required: ['Deploy preview'], advisory: ['Deploy preview'] });
+  t('DS-2096 AC2 listed as advisory while §4 Required checks still names it, it stays draft and the line says to take it out of that row',
+    j([listed.as.some((a) => a.type === 'ready'), waits(listed.as)[0]?.includes('taking "Deploy preview" out of §4 Required checks')]), '[false,true]');
   t('DS-2096 AC2 with no other check on the head, advisory is offered for once another check passes',
     alike({}, [], { names: [] }, { required: [] }).rec.action?.startsWith('list "Deploy preview" under §4 Advisory checks (/desk-setup) to let #701 through without it once another check passes on it, as none has run there yet, or take #701 out of draft anyway'), true);
 
