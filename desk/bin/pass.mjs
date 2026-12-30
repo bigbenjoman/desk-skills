@@ -6672,7 +6672,7 @@ async function preflightStart(t, wt, workerEnv, base, text = null) {
   const noTextEffort = () => { if (text) delete workerEnv.AUTOPILOT_EFFORT; };
   if (workerEnv.AUTOPILOT_GO_KEY || codex) noTextEffort();
   if ((workerEnv.AUTOPILOT_GO_KEY || codex) && armModel && armModel !== drew && !workerEnv.AUTOPILOT_MODEL_FALLBACK) {
-    Object.assign(workerEnv, { AUTOPILOT_MODEL_FALLBACK: armModel, AUTOPILOT_MODEL_FALLBACK_WHY: codex ? 'this repo codes on its Codex subscription, whose codex exec runs instead'
+    Object.assign(workerEnv, { AUTOPILOT_MODEL_FALLBACK: armModel, AUTOPILOT_MODEL_FALLBACK_WHY: codex ? 'it starts on a Codex subscription, whose codex exec runs its own model instead'
       : `this repo codes on its OpenCode Go subscription, whose model ${drew} runs instead` });
   }
   let drawn = !workerEnv.AUTOPILOT_GO_KEY && !codex && drew !== base && drew === leverDrew;
