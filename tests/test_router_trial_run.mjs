@@ -24,7 +24,8 @@ const { effortProof, modelStep } = await import(join(BIN, 'launched-model.mjs'))
 const { spawnLine } = await import(join(BIN, 'phase0-report.mjs'));
 const { stable } = await import(join(BIN, 'desk-ci.mjs'));
 const { readReport, writeReport } = await import(join(BIN, 'router-codex.mjs'));
-const { routerHeld } = await import(join(BIN, 'pass', 'router-live-run.mjs'));
+const { routerBegin, routerHeld, routerOffer, routerPreflight } = await import(join(BIN, 'pass', 'router-live-run.mjs'));
+const { approveLive } = await import(join(BIN, 'model-router-live.mjs'));
 
 let fails = 0;
 const t = (name, got, want) => { const g = JSON.stringify(got), w = JSON.stringify(want); const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
@@ -444,6 +445,21 @@ logged([claimed(1), claimed(2)]);
 const GPT = 'gpt-6.1-sol', CODEX = `codex/${GPT}@codex:medium`, CX = { tool: 'codex', name: 'cx', dir: join(dir, 'cx'), folder: join(dir, 'cx'), rule: 'default', n: 4 };
 const CODEX_POLICY = checkPolicy({ ...FX.policy, requirements: { ...FX.policy.requirements, harnesses: ['claude-code', 'codex'] }, activities: { repairs: { routes: [CODEX, ROUTE] } },
   candidates: [...FX.policy.candidates, { ...FX.policy.candidates[0], provider: 'codex', model: GPT, harness: 'codex', effort: 'medium' }] });
+// With live routing on too, a trial start given up at its preflight is live routing's, as one refused at its offer is.
+async function givenUpUnderLive(standing) {
+  const p = codexTrial(), out = p.ctx.liveOut = `${p.out}-live`, asked = [], logged = [];
+  mkdirSync(out);
+  approveLive({ repo: REPO, activity: 'repairs', cap_usd: 10, out, now: new Date(START),
+    report: { verdict: 'ready_for_decision', blocks: [], plan: { digest: 'd'.repeat(16), repo: REPO, activity: 'repairs', arm: 'control', route: ROUTE, control_route: FX.plan.control_route, thresholds: FX.plan.thresholds } } });
+  if (standing) p.ctx.pilotOpts.standing = standing;
+  p.ctx.logPreflight = (key, cost) => { if (!cost.skipped) logged.push(cost.usd); };
+  const offer = routerOffer(p.ctx, p.tk('AC-1')), first = offer.arm, answers = [{ limit: true, failure: 'limit', cost: { usd: 0.1, turns: 1, skipped: false } }, { cost: { usd: 0.5, turns: 1, skipped: false } }];
+  let env = {};
+  const pre = await routerPreflight(p.ctx, p.tk('AC-1'), offer, { sid: 's', base: 'opus' }, async (v, own) => { asked.push(own.AUTOPILOT_MODEL ?? null); env = { ...own }; return { failure: null, limit: false, ...answers.shift() }; }, () => env)({});
+  const { wait, pick } = routerHeld(offer, { pre, pick: {}, wait: null }), began = !wait && routerBegin(p.ctx, p.tk('AC-1'), offer);
+  p.settle();
+  return { first, asked, offer, pre, logged, wait, pick, began, live: readLedger(out).map((r) => [r.kind, r.usd ?? r.route]), trialSpend: p.spend() };
+}
 // A trial of that route on a computer with a Codex subscription: `kept` is the finished report its folder keeps, if any.
 function codexTrial({ kept = {}, ...how } = {}) {
   const p = trial({ ...how, plan: { route: CODEX, ...how.plan } });
@@ -470,6 +486,11 @@ function codexTrial({ kept = {}, ...how } = {}) {
   const none = codexTrial({ kept: null }), refused = pilotStart({ ticket: 'AC-1', activity: 'repairs' }, none.opts).refusal;
   t('DS-2092 AC1 with no Claude-only report the gate refuses a Codex plan, saying which report is missing', [refused.type, /no finished report of a trial with Claude on both sides is kept in .*reports$/.test(refused.why)], ['claude_report_missing', true]);
   t('DS-2092 AC1 so neither its repairs nor its controls start on it, and nothing is reserved', [none.offer('AC-1').arm, none.offer('AC-11').arm, none.kinds()], [null, null, []]);
+  const g = await givenUpUnderLive();
+  t('a Codex trial start given up at its preflight, with live routing on, starts on the route that chooses and counts to its cap, the trial charged its own preflight alone',
+    [g.first, g.asked, g.offer.arm, g.offer.route, g.pick, g.pre.cost.usd, g.logged, g.began, g.live, g.trialSpend], ['pilot', [GPT, SONNET], 'live', ROUTE, {}, 0.5, [0.1], true, [['preflight', 0.5], ['start', ROUTE]], 0.1]);
+  const none_ = await givenUpUnderLive((c) => ({ allowance: c.provider === 'codex' ? 'ok' : 'exhausted', context_tokens: 400_000 }));
+  t('and is held where live routing has no route for it, never started on the configured model', [none_.asked, /its route is held: live routing/.test(none_.wait), none_.began, none_.live], [[GPT], true, false, []]);
   const own = codexTrial({ kept: { route: CODEX } });
   t('DS-2092 AC1 a Codex trial\'s own report is no Claude-only one', pilotStart({ ticket: 'AC-1', activity: 'repairs' }, own.opts).refusal.type, 'claude_report_missing');
   t('DS-2092 AC2 nor does any report stand in for a signed approval', [codexTrial({ approval: false }), codexTrial({ approval: REVOKED })].map((p) => pilotStart({ ticket: 'AC-1', activity: 'repairs' }, p.opts).refusal.type), ['approval_missing', 'approval_revoked']);

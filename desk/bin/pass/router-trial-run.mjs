@@ -112,13 +112,21 @@ export const chargeOfThrow = (e) => chargeOf(e.got ? preflightCost(e.got.out) : 
 // One whose reservation is refused, whose model cannot start or is at a limit of its own, that would start on another, or
 // whose preflight leaves no known budget, is no attempt: it is given up at that cost, the start is preflighted again as an
 // ordinary one, and `trial` says why. On Codex every limit is the model's own, as the ordinary start is on Claude. `base` is the model this repo configures, a control's whatever its own levers drew.
-export const trialPreflight = (ctx, t, trial, { sid, base }, run, settled) => async (vars) => {
+// `next(vars, spent)`, asked before that ordinary preflight with what the attempt's own cost (null for none made), gives the
+// start's preflight where something else decides it, or null.
+export const trialPreflight = (ctx, t, trial, { sid, base }, run, settled, next = () => null) => async (vars) => {
   if (!trial?.arm) return run(vars, {});
   const drop = (why) => { trialVoid(ctx, trial); Object.assign(trial, { arm: null, why }); };
-  if (vars.AUTOPILOT_CODEX_HOME || vars.AUTOPILOT_GO_KEY) { drop('its session starts on no Claude login'); return run(vars, {}); }
+  const usual = async (spent = null) => {
+    const decided = await next(vars, spent);
+    if (decided) return decided;
+    const again = await run(vars, {});
+    return spent ? { ...again, cost: sumCosts(spent, again.cost) } : again;
+  };
+  if (vars.AUTOPILOT_CODEX_HOME || vars.AUTOPILOT_GO_KEY) { drop('its session starts on no Claude login'); return usual(); }
   if (trial.arm === 'control') return run(vars, { ...trial.env, AUTOPILOT_MODEL: base });
   const held = pilotStart({ ticket: t.key, activity: LIVE_ACTIVITY, plan_digest: trial.plan_digest }, { ...asking(ctx), launcher: liveLauncher(ctx, { session: sid, ready_at: t.fix.at ?? null, now: ctx.pilotOpts?.now }) });
-  if (!held.started) { drop(held.refusal?.why ?? held.why); return run(vars, {}); }
+  if (!held.started) { drop(held.refusal?.why ?? held.why); return usual(); }
   trial.attempt_id = held.attempt_id;
   const charge = (usd) => {
     append(outOf(ctx), { kind: 'preflight', attempt_id: trial.attempt_id, usd });
@@ -145,8 +153,7 @@ export const trialPreflight = (ctx, t, trial, { sid, base }, run, settled) => as
     }
     drop(spent === null ? 'its preflight did not say what it cost' : 'its preflight left nothing of its limit');
   }
-  const again = await run(vars, {});
-  return { ...again, cost: sumCosts(pre.cost, again.cost) };
+  return usual(pre.cost);
 };
 
 // Whether parked ticket `t`'s Codex session, with log `run` (sessionRun's), was ended from outside, as by a restart: it says how

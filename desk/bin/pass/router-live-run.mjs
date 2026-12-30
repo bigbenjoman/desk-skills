@@ -74,10 +74,29 @@ function refusedModel(pre, settledOn, model, codex) {
   if (!pre.failure || pre.limit) return null;
   return startRefusal(pre.failure) ?? (/^\s*MODEL\s+FAIL/m.test(pre.failure) ? 'the CLI did not start on its model' : null);
 }
-// As router-trial-run.mjs trialPreflight. A limit of the whole login, or a failure that is not the model's, is the
-// start's own whichever route it takes, and is returned as it is.
-export const routerPreflight = (ctx, t, offer, start, run, settled) => (!isLive(offer) ? TR.trialPreflight(ctx, t, offer, start, run, settled) : async (vars) => {
-  let cost = { usd: null, turns: null, skipped: true }, pre = { cost };
+// Holds the start of `offer`, whose last preflight, if any, gave `pre`, for `why`.
+function holdStart(ctx, t, offer, why, pre, cost) {
+  offer.held = why;
+  turnBack(ctx, t.key, why);
+  ctx.report.say('rerun', `${t.key}: ${why}`);
+  ctx.logPreflight?.(t.key, cost);
+  return { ...pre, failure: null, limit: false, cost };
+}
+const NO_COST = { usd: null, turns: null, skipped: true };
+// As router-trial-run.mjs trialPreflight. A trial start given up at its preflight is live routing's where that is on, as one
+// refused at its offer is: `offer` becomes its offer, and what the trial's preflight cost stays the trial's.
+export const routerPreflight = (ctx, t, offer, start, run, settled) => (isLive(offer) ? livePreflight(ctx, t, offer, start, run, settled)
+  : TR.trialPreflight(ctx, t, offer, start, run, settled, (vars, spent) => {
+    const live = liveOffer(ctx, t);
+    if (!live?.arm) return null;
+    if (spent && !spent.skipped) ctx.logPreflight?.(t.key, spent);
+    Object.assign(offer, { pick: null }, live);
+    return live.hold ? holdStart(ctx, t, offer, live.hold, {}, NO_COST) : livePreflight(ctx, t, offer, start, run, settled)(vars);
+  }));
+// A limit of the whole login, or a failure that is not the model's, is the start's own whichever route it takes, and is
+// returned as it is.
+const livePreflight = (ctx, t, offer, start, run, settled) => async (vars) => {
+  let cost = NO_COST, pre = { cost };
   // On the ledger as it is paid, as no start may come of it.
   const charge = (usd) => usd !== 0 && append(outOf(ctx), { kind: 'preflight', approval: offer.id, ticket: t.key, session: start.sid, usd, at: new Date(clock(ctx)).toISOString() });
   const claude = !vars.AUTOPILOT_CODEX_HOME && !vars.AUTOPILOT_GO_KEY;
@@ -94,12 +113,8 @@ export const routerPreflight = (ctx, t, offer, start, run, settled) => (!isLive(
   }
   // A computer that can start no claude at all refuses every route alike: said as that, once.
   if (pre.failure) ctx.envOutage?.(t.key, { pre });
-  offer.held = heldWhy(over(offer.passed_over));
-  turnBack(ctx, t.key, offer.held);
-  ctx.report.say('rerun', `${t.key}: ${offer.held}`);
-  ctx.logPreflight?.(t.key, cost);
-  return { ...pre, failure: null, limit: false, cost };
-});
+  return holdStart(ctx, t, offer, heldWhy(over(offer.passed_over)), pre, cost);
+};
 export function routerHeld(offer, started) {
   if (offer?.held && !started.wait) return { ...started, wait: offer.held, route: true };
   return offer?.arm && offer.pick && !started.wait ? { ...started, pick: offer.pick } : started;
@@ -122,7 +137,7 @@ export function routerVoid(ctx, offer) {
   offer.begun = false;
 }
 export const routerStarted = (ctx, t, offer, how) => TR.trialStarted(ctx, t, offer, how);
-export const routerLine = (offer) => (isLive(offer) ? ` (live routing chose ${offer.route}${offer.passed_over.length ? `, passing over ${over(offer.passed_over)}` : ''})`
+export const routerLine = (offer) => (isLive(offer) ? ` (live routing chose ${offer.route}${offer.passed_over.length ? `, passing over ${over(offer.passed_over)}` : ''}${offer.why ? `; its router trial start was given up: ${offer.why}` : ''})`
   : offer?.live ? ` (live routing is on, started as usual: ${offer.why})` : TR.trialLine(offer));
 
 // ---- each pass --------------------------------------------------------------------------------------------
@@ -152,7 +167,7 @@ function endAtLimit(ctx) {
   withLedgerLock(out, () => {
     const s = liveStanding(out), crossed = s?.approval?.repo === TR.slugOf(ctx) && !s.why ? limitCrossed(s, readLedger(out), readLedger(TR.outOf(ctx))) : null;
     if (!crossed) return;
-    append(out, { kind: 'stop', approval: s.id, ...crossed, at: new Date(clock(ctx)).toISOString() });
+    append(out, { kind: 'stop', approval: s.id, approved_at: s.approval.approved_at, ...crossed, at: new Date(clock(ctx)).toISOString() });
     ctx.report.advanced.push(`live routing: off for ${s.approval.activity} in ${s.approval.repo}, ${crossed.type} limit: ${crossed.why}. New repairs start on the configured model, and running workers finish`);
   });
 }

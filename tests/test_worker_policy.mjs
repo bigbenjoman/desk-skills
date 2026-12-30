@@ -394,7 +394,7 @@ echo ok > "$HOME/last"
         assert.match(codexCall() ?? '', /not on the repo's coding subscription/, `AC2 ${what}: nor its codex call`);
       }
       allow(); rmSync(pilot, { recursive: true });
-      const approval = (over = {}) => put(join(live, 'approval.json'), JSON.stringify({ repo: repoSlug(), revoked_at: null, plan_digest: digest, routes: [route, 'claude/claude-opus-5-5@claude-code:high'], ...over }));
+      const approvedAt = iso(-2 * HOUR), approval = (over = {}) => put(join(live, 'approval.json'), JSON.stringify({ repo: repoSlug(), approved_at: approvedAt,revoked_at: null, plan_digest: digest, routes: [route, 'claude/claude-opus-5-5@claude-code:high'], ...over }));
       const report = (over = {}) => put(join(pilot, 'reports', `${digest}.json`), JSON.stringify({ v: 1, report: { verdict: 'ready_for_decision', plan: { digest, route }, ...over } }));
       approval();
       assert.equal(asks(), HOLD, 'AC5 live routing with no Codex report');
@@ -404,6 +404,13 @@ echo ok > "$HOME/last"
       assert.equal(asks(), null, 'AC5 with one that passes it may');
       approval({ revoked_at: iso(-HOUR) });
       assert.equal(asks(), HOLD, 'AC5 until it is turned off');
+      const stop = (approved_at) => put(join(live, 'paid', 'ledger.jsonl'), `${JSON.stringify({ kind: 'stop', approval: 'x', approved_at, type: 'cost', why: 'spent', at: iso(-HOUR) })}\n`);
+      approval();
+      stop(iso(-3 * HOUR));
+      assert.equal(asks(), null, 'AC5 a stop of an earlier approval is not this one\'s');
+      stop(approvedAt);
+      assert.equal(asks(), HOLD, 'AC5 or until a limit ends it, which leaves the approval itself unrevoked');
+      assert.match(codexCall() ?? '', /not on the repo's coding subscription/, 'AC5 nor its codex call then');
       delete process.env.DESK_USAGE_DIR;
     }
   } finally {

@@ -16,7 +16,8 @@
 //     void      {approval, session}: that session never started
 //     end       {approval, session, status: "completed" | "cut_short" | "failed", identity, launched, usd, at}, `usd` with its preflights'
 //     rule_out  {approval, ticket, ready_at, route, why, at}: not to be chosen again, for that repair, or for any with a null ticket
-//     stop      {approval, type: "quality" | "cost" | "safety", why, at}: live routing is over for that approval
+//     stop      {approval, approved_at, type: "quality" | "cost" | "safety", why, at}: live routing is over for that approval,
+//               which `approved_at` names to router-codex.mjs approvalOver
 import { existsSync } from 'node:fs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { evaluateActivities } from './model-router-activity.mjs';
@@ -25,7 +26,7 @@ import { approvalPath, readApproval, readLedger } from './model-router-paid.mjs'
 import { LIVE_ACTIVITY, launchFault, pinned } from './model-router-pilot.mjs';
 import { planDigest } from './model-router-report.mjs';
 import { isoTime, parseRoute, takeSnapshot } from './model-router.mjs';
-import { codexPassed, liveDir, onCodex, pilotDir } from './router-codex.mjs';
+import { approvalOver, codexPassed, liveDir, onCodex, pilotDir } from './router-codex.mjs';
 
 const VERSION = 1;
 export { liveDir };
@@ -48,8 +49,7 @@ export function liveStanding(out = liveDir()) {
   if (!existsSync(approvalPath(out))) return null;
   const { approval: a, refusal } = readApproval(out);
   if (refusal || !approvalOk(a)) return { approval: null, id: null, why: `the approval at ${approvalPath(out)} cannot be used` };
-  const id = approvalId(a), stop = readLedger(out).find((r) => r.kind === 'stop' && r.approval === id);
-  return { approval: a, id, why: a.revoked_at ? `it was turned off at ${a.revoked_at}` : stop ? `${stop.type}: ${stop.why}` : null };
+  return { approval: a, id: approvalId(a), why: approvalOver(a, readLedger(out)) };
 }
 
 // Turns live routing on for one repo's `activity`, on the evidence of `report` (pilotReport's), spending up to `cap_usd`.

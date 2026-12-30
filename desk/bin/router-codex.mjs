@@ -43,6 +43,13 @@ export function codexPassed(out, { digest, route }) {
   return report?.verdict === 'ready_for_decision' && report.plan.route === route;
 }
 
+// Why live routing's approval `a` is over, by its ledger's `rows`: a person turned it off, or a limit ended it. Null while it stands.
+export function approvalOver(a, rows) {
+  if (a.revoked_at !== null) return `it was turned off at ${a.revoked_at}`;
+  const stop = rows.find((r) => r.kind === 'stop' && r.approved_at === a.approved_at);
+  return stop ? `${stop.type}: ${stop.why}` : null;
+}
+
 const modelOf = (route) => /^codex\/([^@]+)@/.exec(route)[1];
 // The Codex models a worker of repo `slug` may start on for the router now: the trial's while an attempt of its plan is
 // reserved and not settled, for `ticket` alone where one is given, and live routing's while its approval stands.  -> [model]
@@ -52,7 +59,7 @@ export function codexGranted(slug, ticket = null) {
     const rows = jsonlRows(join(pilot, 'paid', 'ledger.jsonl')), closed = new Set(rows.filter((r) => ['settle', 'launch_void'].includes(r.kind)).map((r) => r.attempt_id));
     if (rows.some((r) => r.kind === 'reserve' && r.plan_digest === plan.digest && r.route === plan.route && (ticket === null || r.case === ticket) && !closed.has(r.attempt_id))) out.push(modelOf(plan.route));
   }
-  if (approval?.repo === slug && approval.revoked_at === null && Array.isArray(approval.routes)) {
+  if (approval?.repo === slug && Array.isArray(approval.routes) && !approvalOver(approval, jsonlRows(join(liveDir(), 'paid', 'ledger.jsonl')))) {
     out.push(...approval.routes.filter((route) => onCodex(route) && codexPassed(pilot, { digest: approval.plan_digest, route })).map(modelOf));
   }
   return out;

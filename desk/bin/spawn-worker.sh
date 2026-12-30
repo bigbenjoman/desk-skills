@@ -25,6 +25,10 @@
 # caller's own.
 set -euo pipefail
 
+# A preflight refused before it makes any call says it cost nothing: an unknown cost is charged as one
+# (pass/router-trial-run.mjs chargeOf). Dropped once calls may be made, and by the exec of codex-worker.mjs, which says its own.
+[ -z "${AUTOPILOT_PREFLIGHT:-}" ] || trap 'echo "[preflight] cost=0 turns=0"' EXIT
+
 # Check the release beside this script before loading settings, probing or resuming. The arguments name
 # the ticket, whose queue row says which provider a later session of it runs on.
 export AUTOPILOT_MODEL="${AUTOPILOT_MODEL:-opus}"
@@ -260,7 +264,6 @@ if [ -n "${AUTOPILOT_PREFLIGHT:-}" ] && [ "$CODEX_PERM" = yes ] && [ -n "$HAVE_C
   CAT_LINES="$(cd "$WT" && node "$BIN/codex-catalog.mjs" check </dev/null 2>&1)" || CAT_RC=$?
   if [ "$CAT_RC" = 78 ]; then
     echo "[preflight] $TICKET"
-    echo "[preflight] cost=unknown turns=unknown"
     printf '%s\n' "$CAT_LINES"
     echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
     exit 1
@@ -411,6 +414,7 @@ $CHECKS_REST"
       echo "[preflight] skipped: $SKIP_WHY"
       [ -z "$CAT_LINES" ] || printf '%s\n' "$CAT_LINES"
       echo "[preflight] pass"
+      trap - EXIT
       exit 0
     fi
   fi
