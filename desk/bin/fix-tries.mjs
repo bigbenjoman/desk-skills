@@ -1374,6 +1374,23 @@ export function fixCall(t, s, ctx) {
   if (budget) return withBuilds(withRecord(withFailLines(budgetTry(nextTry(done, s.pr, s.head, fix), done, failingNow, { findings: null, failing: failingNow }), split.mine, s.checks), split.record));
   return withBuilds(withRecord(repeatCall(nextTry(done, s.pr, s.head, fix), done, { t, s, mine: split.mine, notMine: split.notMine, base, ctx }), split.record));
 }
+// What the checks of a ready PR other than its red review gates (§4 State checks with a kind) leave the person,
+// where one of those gates is red: fixCall's answer with the gates set aside, as { why, act, checks, base_red,
+// not_mine }, `not_mine` being those checks as a try for the gates' verdict is told to leave them. null with no
+// such gate red, a check still pending, or nothing there that only a person clears.
+export function besideReview(t, s, ctx) {
+  const gates = new Set((ctx.stateChecks ?? []).filter((x) => x.kind).map((x) => x.name));
+  const gate = evaluateGate(s.checks ?? [], { required: ctx.required ?? [], advisory: ctx.advisory ?? [] });
+  if (gate.state !== 'fail' || gate.pending.length || !gate.failing.some((f) => gates.has(f.name))) return null;
+  const others = (s.checks ?? []).filter((c) => !gates.has(c.name));
+  const c = prInConflict(s) || treeHeld(t, s) ? null : fixCall(t, { ...s, checks: others }, { ...ctx, required: (ctx.required ?? []).filter((n) => !gates.has(n)) });
+  const held = c?.call === 'held' && c.theirs?.length ? c.beside : null;
+  if (!held && !(c?.call === 'stuck' && c.act === 'checks')) return null;
+  const checks = held?.checks ?? c.checks ?? stateRead(gate.failing, ctx.stateChecks, others).filter((f) => !f.kind).map((f) => ({ name: f.name, command: stateClears(null), state: true }));
+  const onBase = held ? (c.base_red?.checks ?? []).map((name) => ({ name, command: `red on ${ctx.base ?? 'the base'} too`, state: true })) : [];
+  const not_mine = [...checks.map((f) => ({ name: f.name, command: f.command ?? 'its fix tries are spent, so it is with the person', ...(f.state || !f.command ? { state: true } : {}) })), ...onBase];
+  return { call: 'stuck', act: 'checks', why: (held ?? c).why, ...(c.checks ? { checks: c.checks } : {}), ...('base_red' in c ? { base_red: c.base_red } : {}), not_mine };
+}
 // A ready PR whose fix tries are spent waits, while its checks run or a rerun is due, for what comes
 // after them (the extra try, the diagnosis try, a hold): an explicit wait, not null, so the pass does not
 // read it as nothing on the checks path and send the review route's diagnosis try before CI settles.
@@ -3279,7 +3296,14 @@ export function quoteVerdicts(call, gates, said, places = false) {
 // the person accepted; [] with neither. The brief's own word on a gap it lists (`accepted`, `gaps`, `taken`,
 // `person_gaps`) stands over what the body says of it. Each verdict's own gap lists follow it, reported
 // `where` (gapListLines).
+// A try for a review also names the red checks beside it that only a person clears (`not_mine`, besideReview).
 export function gateVerdictLines(f, where = SAID) {
+  const red = QUOTES_VERDICT.has(f?.kind) && f.not_mine?.length ? ['', ...f.not_mine.map(notMineLine)] : [];
+  return [...verdictLines(f, where), ...red];
+}
+// A red check a try leaves as it is, with what clears it.
+const notMineLine = (c) => `- ${c.name} is red too, and it is not yours to fix: ${c.command}.${c.state || c.ask ? ' Leave it red.' : ' A person runs that; leave it red.'}`;
+function verdictLines(f, where) {
   const all = f?.gate_verdicts ?? [];
   // On a gaps fix `accepted` is the link to the person's comment (acceptedFix), not a list.
   const accepted = Array.isArray(f?.accepted) ? f.accepted : [];
@@ -4038,7 +4062,7 @@ export function fixBrief(t, review = null, { sharedCause = false } = {}) {
       : c.extra ? ' (in §4 Merge extra checks)'
       : c.required === false ? ' (not in §4 Required checks: it holds the PR only because §4 Advisory checks does not name it either. If your fix try does not clear it, it goes to the person as a config question rather than to another try)' : '');
     for (const c of f.checks) lines.push(`- ${c.name}${listed(c)}: ${c.url ?? 'no run URL reported'}${c.own_tests?.length ? `. It is red on ${f.base ?? 'the base'} too, but these of its failing tests are not failing there, so they are yours: ${c.own_tests.join(', ')}` : ''}${c.own_steps?.length ? `. It is red on ${f.base ?? 'the base'} too, but at another step: it fails at ${c.own_steps.map((s) => `"${s}"`).join(', ')}, which ${f.base ?? 'the base'} does not, so that failure is yours` : ''}`);
-    for (const c of f.not_mine ?? []) lines.push(`- ${c.name} is red too, and it is not yours to fix: ${c.command}.${c.state || c.ask ? ' Leave it red.' : ' A person runs that; leave it red.'}`);
+    for (const c of f.not_mine ?? []) lines.push(notMineLine(c));
     for (const name of f.builds ?? []) lines.push(`- ${name} is red too, and it is not yours to fix: §4 Check builds names it, so the pass builds your head once the rest are green. Do not run that build yourself; leave it red.`);
     for (const name of f.base_red ?? []) lines.push(`- ${name} is red too, and on ${f.base} ${f.base_latest?.includes(name) ? 'in its latest run of that job' : 'at your merge base'} as well, so it is not yours to fix: leave it red.`);
     if (f.base_repaired?.length) lines.push('', `${f.base_repaired.join(', ')} ${f.base_repaired.length === 1 ? 'was' : 'were'} red on ${f.base ?? 'the base'} when ${f.base_repaired.length === 1 ? 'it' : 'they'} ran here and ${f.base_repaired.length === 1 ? 'has' : 'have'} passed on ${f.base ?? 'the base'} since. Before anything else, merge origin/${f.base ?? 'the base'} into this branch and run ${f.base_repaired.length === 1 ? 'it' : 'them'} again on the result: fix only what still fails there, and push the merge either way.`);

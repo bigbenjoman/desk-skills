@@ -1497,6 +1497,27 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
     j(holds(pair([personsOther, theirs], [byName(OTHER), byName(BOT)]), 'only the person can settle it', 'names the wrong row')), j(['requeue', 'review', true, false]));
   const itemSpent = tk({ fix_tries: [...spentTries.fix_tries.slice(0, 2), spentTries.fix_tries.at(-1)] }), otherP2 = { ...theirs, id: 'R-p2', author: { login: OTHER }, submittedAt: '2026-12-27T01:30:00Z' };
   t('DS-2076 AC4 nor does a counted gate whose finding has had its tries', j(holds(pair([otherP2, theirP1], [P1_LINE, byName(OTHER)], { t: itemSpent }), 'names the wrong row')), j(['requeue', 'review', true, false]));
+
+  // DS-2076 AC6: a red check only a person clears beside the review gate holds back no try for its verdict.
+  const besideRun = (extra, reviews, { t: tt = tk(), line = FINDING, more = {}, kinds = [], ctx: over = {} } = {}) => {
+    const stateChecks = [...cfg.stateChecks, ...kinds], required = ['tests', GATE, ...extra.map((x) => x.name)];
+    return drive(snap([[tt, pr([ok('tests'), { ...red(GATE, '9'), errors: [line] }, ...extra])]], { ...cfg, gate: { required, advisory: [] }, stateChecks, ...more }), {
+      feedback: { decision: null, head: HEAD, verdict: HEAD, review: null, resolve: [], left: [], late: [], payload: { data: { repository: { pullRequest: { headRefOid: HEAD, reviews: { nodes: reviews } } } } } },
+      reads: () => reads({ ctx: { required, stateChecks, ...over } }) });
+  };
+  const IMAGE = 'Flows image missing', image = red(IMAGE, '7'), TITLE = 'PR title';
+  const besideOf = (c) => [c?.call, c?.fix?.kind, c?.left?.act, c?.fix?.not_mine?.map((x) => x.name)];
+  const operatorBeside = callOf(besideRun([image], [mine, theirs]));
+  t('DS-2076 AC6 beside a check only a person clears, the finding still goes to a fix try, which carries that check for the person',
+    j([...besideOf(operatorBeside), operatorBeside?.left?.why?.includes('ensure-flows-image.sh')]), j(['requeue', 'review', 'checks', [IMAGE], true]));
+  t('DS-2076 AC6 on each line a gate may give, a deferral too',
+    j([UNKNOWN, PROTECTED, NAMED].map((line) => besideOf(callOf(besideRun([image], [mine, deferring], { line, t: judged }))))), j(Array(3).fill(['requeue', 'feedback', 'checks', [IMAGE]])));
+  t('DS-2076 AC6 its briefings say to leave that check red', j([briefOf(operatorBeside), cloudFixMsg({ pr: 697, branch: 'b', fix: operatorBeside?.fix ?? {} })].map((b) => b.includes(`- ${IMAGE} is red too, and it is not yours to fix: `))), j([true, true]));
+  const titleBeside = callOf(besideRun([red(TITLE, '6')], [mine, theirs], { kinds: [{ name: TITLE, kind: null }] }));
+  t('DS-2076 AC6 the same beside a check that reads the PR\'s state', j([...besideOf(titleBeside), titleBeside?.left?.why?.includes(`red on "${TITLE}"`)]), j(['requeue', 'review', 'checks', [TITLE], true]));
+  t('DS-2076 AC6 with a clean verdict that check is the person\'s as before, and no try goes', j([callOf(besideRun([image], [mine, cleanOne], { line: UNKNOWN }))].map((c) => [c?.call, c?.act, c?.fix ?? null])), j([['stuck', 'checks', null]]));
+  t('DS-2076 AC6 with gaps the person settles no try goes either', callOf(besideRun([image], [mine, gapReview], { more: { judgement: 'no' } }))?.call, 'stuck');
+  t('DS-2076 AC6 a try with nothing else red carries none', j([callOf(run([FINDING], [mine, theirs]))].map((c) => [c?.left ?? null, c?.fix?.not_mine ?? null])), j([[null, null]]));
 }
 
 {

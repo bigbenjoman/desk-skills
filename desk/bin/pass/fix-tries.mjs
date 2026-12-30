@@ -70,7 +70,7 @@
 //   tries-usd {key}                     -> the dollars the ticket's fix tries have cost, or null unrecorded
 //   repeat-log {entry}                  a repeated fix try's line in fix-repeat.jsonl (repeatReport)
 import { prStatusOf } from '../batch-state.mjs';
-import { prInConflict, resumeConflict, conflictReadsMissing, conflictTries, conflictNowAt, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, unreadableCall, unfetchedCall, withUnread, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalOpens, externalTry, reviewerFeedback, quoteVerdicts, workableWords, lateFix, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS, REPEAT_LABEL, quoteLines } from '../fix-tries.mjs';
+import { prInConflict, resumeConflict, conflictReadsMissing, conflictTries, conflictNowAt, baseHeldAt, besideReview, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, unreadableCall, unfetchedCall, withUnread, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalOpens, externalTry, reviewerFeedback, quoteVerdicts, workableWords, lateFix, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS, REPEAT_LABEL, quoteLines } from '../fix-tries.mjs';
 import { countedGate, countedReview, countedStuck, otherAccount, outsideGaps, reviewerVerdicts, staleGate } from '../counted-gate.mjs';
 import { reviewerGated, set, say, waitOn, stepOn, judgeDisputes, verdictHandle } from './shared.mjs';
 import { sweepRedo, sweepMarker, SWEEP_REDO } from './settle.mjs';
@@ -464,6 +464,13 @@ function* fixTry(t, p, s) {
     }
   }
   c ??= fixCall(t, p, ctx);
+  // A red check beside the review gates that only a person clears holds back no try for a verdict they read.
+  const beside = besideReview(t, p, ctx);
+  if (beside && ((c?.call === 'stuck' && c.act === 'checks') || c?.call === 'held')) {
+    const fb = yield { type: 'feedback', key: t.key, pr: n };
+    const open = fb && fb.head === p.head ? yield* openVerdictCall(t, p, s, fb, reads, settled) : null;
+    if (open?.call?.call === 'requeue') c = open.call;
+  }
   // A wait on the driver's rerun of a failed runner setup (c.setup) gives way to review feedback, which the
   // driver reruns nothing beside.
   if (!c || c.setup) c = (yield* feedbackCall(t, p, s, ctx.waived, reads, settled)) ?? c;
@@ -478,6 +485,7 @@ function* fixTry(t, p, s) {
   }
   // A review at the head the live read finds goes the review's own way in this pass, off that read.
   c = yield* liveReviewHold(t, p, c, s, reads, (fb) => feedbackCall(t, p, s, ctx.waived, reads, settled, fb), settled);
+  c = withBeside(c, beside);
   // Waiting on an outside reviewer or a rerun leaves the person nothing to do, so an earlier stuck record goes.
   if (c.call === 'wait') {
     if ((c.external || c.answered || c.setup) && t.stuck && !s.dry) yield set(t.key, 'stuck=null');
@@ -505,6 +513,15 @@ function* fixTry(t, p, s) {
   if (stopNew && c.failedBuild) yield out(`fix tries: PR #${n} (${t.key}) is out of draft: ${c.failedBuild}`);
   const applied = yield { type: 'apply', key: t.key, pr: n, head: p.head, call: c };
   if (c.repeat && (c.call === 'stuck' ? stopNew : applied === 'requeued' || s.dry)) yield* repeatReport(t, p, c, s);
+}
+
+// The try `c` for a review, given what the checks beside the red review gates leave the person (`beside`,
+// fix-tries.mjs besideReview, or null): `left` on the call, which the pass tells them (applyFix), and the checks
+// its worker leaves red on the try (`not_mine`). Any other call is returned as it is.
+function withBeside(c, beside) {
+  if (!beside || c?.call !== 'requeue' || !['review', 'feedback', 'diagnosis', 'instruction'].includes(c.fix?.kind)) return c;
+  const { not_mine, ...left } = beside;
+  return { ...c, ...('base_red' in left ? { base_red: left.base_red } : {}), left, fix: { ...c.fix, not_mine } };
 }
 
 // A red-checks try that repeats the last one's failure (fix-tries.mjs repeatOf): said, with the dollars the
@@ -639,6 +656,7 @@ function* heldTry(t, p, s) {
     if (w) yield { type: 'gate-hold', key: t.key, on: false };
     return w;
   });
+  if (c?.call === 'requeue') c = withBeside(c, besideReview(t, p, s.outage ? { ...reads.ctx, outage: s.outage } : reads.ctx));
   if (c?.call === 'wait') yield out(`fix tries: PR #${p.pr} (${t.key}) is out of draft: ${c.why}`);
   else if (c) yield { type: 'apply', key: t.key, pr: p.pr, head: p.head, call: c };
 }

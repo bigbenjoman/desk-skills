@@ -333,6 +333,9 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
   if (queued) { ctx.out.push(`fix tries: PR #${n} (${t.key}) is left to the fix try queued for it (${queued.what ?? queued.kind}), which the spawn starts`); return; }
   // An adopted PR with no ticket takes no try: what one would fix is put to the person, by name.
   const c = adoptedCall(n, c0, E.adoptedTicketless(t));
+  // A review's try beside a check only a person clears (pass/fix-tries.mjs withBeside): that check is said here,
+  // as the try takes the place of the stuck line that would name it.
+  if (c0.left) ctx.sayWait(stepCause(ctx, t, c0.left), `${t.key}: RED — PR #${n}: red beside its review, on what no worker clears: ${c0.left.why}`);
   const rec = keptHold(t.base_red, c, PASS_AT);
   if ('base_red' in c && JSON.stringify(t.base_red ?? null) !== JSON.stringify(rec)) {
     if (!ctx.dry) q('set', t.key, `base_red=${JSON.stringify(rec)}`);
