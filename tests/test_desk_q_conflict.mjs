@@ -94,6 +94,8 @@ for (const [what, [more, ps]] of Object.entries(beside)) {
 const stuck = (why) => ticket(atHead, { stuck: { why, head: 'h2' } });
 t('stuck on its review: the conflict is said after it', need(stuck('review not clean after 2 fix tries')), 'needs: review not clean after 2 fix tries · still in conflict with main after 1 fix try: src/cart.ts');
 t('and its reason stays the review\'s', code(stuck('review not clean after 2 fix tries')), 'stuck');
+const TALLY = 'review not clean after 2 fix tries (1 conflict, 1 review): 1 P1 — P1: src/cart.ts:9 the total is wrong';
+t('stuck on its review, whose reason counts a conflict try and cites the only conflicting file: the conflict is still said', need(stuck(TALLY)), `needs: ${TALLY} · still in conflict with main after 1 fix try: src/cart.ts`);
 t('stuck on the conflict with no file named: the files are said after it', need(stuck('still in conflict with main after 1 fix try')), 'needs: still in conflict with main after 1 fix try · conflicts in src/cart.ts');
 t('stuck on the conflict naming its file: said once', need(stuck('still in conflict with main after 1 fix try: src/cart.ts')), SPENT);
 t('stuck on the conflict, its last worker naming one file of two: both are said', need({ ...stuck('still in conflict with main after 1 fix try; the last try said: src/cart.ts left unresolved'), conflict_now: { ...NOW, files: ['src/cart.ts', 'src/tax.ts'] } }),

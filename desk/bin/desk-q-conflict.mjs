@@ -26,6 +26,9 @@ export const conflictLeft = (t) => (inFlight(t) ? null : conflictShown(t));
 // Whether `text` names file `f` as a whole path: web/package.json does not name package.json.
 const namesFile = (text, f) => text.split(f).some((before, i, parts) => i < parts.length - 1
   && /(?:^|[\s,;:"'`(])$/.test(before) && /^[.?!]*(?:[\s,;:"'`)]|$)/.test(parts[i + 1]));
+// Whether a row's reason states its PR's conflict with its base, in stillInConflict's own words. The word
+// "conflict" alone does not: a review's reason lists its tries by kind ("1 conflict, 1 review").
+const rowSaysConflict = (text) => /\bstill in conflict with (?:its base|\S+) after \d/.test(text);
 
 // `need` (desk-q-model.mjs prNeed) of a PR with a conflict no try is left for: the person's, whatever else
 // it waits on, since nothing merges it until they resolve it. A step of theirs already said keeps its reason and gains
@@ -36,7 +39,7 @@ export function withConflict(t, need, base = 'its base') {
   const text = stillInConflict(t, t.fix_tries, base, files);
   if (need.k !== 'needs' || need.why.code === 'conflict') return { k: 'needs', why: { code: 'conflict', base, text }, segs: [[text, FAIL]] };
   const said = need.segs.map((s) => s[0]).join('');
-  const add = !/\bconflict/i.test(said) ? text : !files.every((f) => namesFile(said, f)) ? `conflicts in ${files.join(', ')}` : null;
+  const add = !rowSaysConflict(said) ? text : !files.every((f) => namesFile(said, f)) ? `conflicts in ${files.join(', ')}` : null;
   return add ? { ...need, segs: [...need.segs, [` · ${add}`, FAIL]] } : need;
 }
 // The same for needs-you's PR item `item` of ticket t (needs-you.mjs itemOf): its need gains the conflict and
@@ -44,7 +47,7 @@ export function withConflict(t, need, base = 'its base') {
 // conflict that comes, goes or moves to other files brings nothing back.
 export function withConflictFiles(t, item, base) {
   const files = conflictShown(t) ?? [];
-  if (!files.length || (/\bconflict/i.test(item.need) && files.every((f) => namesFile(item.need, f)))) return item;
+  if (!files.length || (item.need.includes(`PR #${t.result?.pr} is in conflict with `) && files.every((f) => namesFile(item.need, f)))) return item;
   return { ...item, putOffNeed: item.putOffNeed ?? item.rawNeed ?? item.need, need: `${item.need}${/[.?!]$/.test(item.need) ? '' : '.'} It is also in conflict with ${base ?? 'its base'} in ${files.join(', ')}: resolve that on its branch too.` };
 }
 

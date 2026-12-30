@@ -7799,6 +7799,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     'N-5': inConflict(draftAt(305, 'h305', { call: 'held', why: 'it was put back to draft', sha: 'h305' })),
     'N-6': { ...inConflict(stuckPr(306, passed, { why: 'review not clean after 2 fix tries' })), fix_tries: [] },
     'N-7': { ...inConflict(stuckPr(307, passed, { why: 'review not clean after 2 fix tries: 1 P1 — P1: web/package.json:4 conflicts with its lockfile' })), conflict_now: { pr: 307, head: 'h307', files: ['package.json', 'web/package.json'] } },
+    'N-8': { ...inConflict(stuckPr(308, passed, { why: 'review not clean after 2 fix tries (1 conflict, 1 review): 1 P1 — P1: src/a.ts:9 the total is wrong' })), conflict_now: { pr: 308, head: 'h308', files: ['src/a.ts'] } },
   } });
   const n2087 = Object.fromEntries(N.collect({ word: 'c2087n' }).items.map((i) => [i.t.key, i.need]));
   t('DS-2087 AC5 a conflict spent below the repair cap names its files, its reason the conflict\'s or none recorded',
@@ -7806,6 +7807,8 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-2087 AC5 so does an item another reason leads: its review, its feedback, a draft the person holds',
     ['N-3', 'N-4', 'N-5'].map((k) => /[.] It is also in conflict with main in src\/a\.ts, src\/b\.ts: resolve that on its branch too\.$/.test(n2087[k])).join(), 'true,true,true');
   t('DS-2087 a file whose path is part of a longer one the item names is still named', /web\/package\.json:4 conflicts.* It is also in conflict with main in package\.json, web\/package\.json: resolve that/.test(n2087['N-7']) || n2087['N-7'], true);
+  t('DS-2087 a review whose tries count a conflict fix, its finding in the only conflicting file, still says the conflict',
+    /\(1 conflict fix, 1 review fix\).*src\/a\.ts:9 the total is wrong.* It is also in conflict with main in src\/a\.ts: resolve that on its branch too\.$/.test(n2087['N-8']) || n2087['N-8'], true);
   t('DS-2087 negative control: with a conflict try left, the item does not name it', /conflict/.test(n2087['N-6'] ?? 'conflict'), false);
   // A held draft is put off by its words, so its conflict moving to another file, or going, brings nothing back.
   const heldWith = (conflict_now) => { const q = queueOf('c2087n'); q.tickets['N-5'].conflict_now = conflict_now; writeFileSync(join(env.DESK_HOME, 'repos', 'acme__c2087n', 'queue.json'), JSON.stringify(q)); return N.collect({ word: 'c2087n' }).items.some((i) => i.t.key === 'N-5'); };
