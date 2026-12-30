@@ -25,6 +25,12 @@
 //                                            Ben's approval of the reviewers whose replay passed: one
 //                                            `approval` event, without which sonnet-light never draws
 //                                            (light-reviewers.mjs)
+//   levers route <repo> repairs --cap-usd <n>
+//                                            lets the model router choose the model of the repo's review
+//                                            repairs, on a pilot report that passes, until it has spent <n>
+//                                            dollars at API prices (model-router-live.mjs). Ben's alone: it is
+//                                            refused outside a terminal and to a worker, and no lever turns it on
+//   levers route <repo> off|status           puts the previous rules back from the next pass, or says how it stands
 //
 // <repo> is the repo's name as desk-q shows it, or its slug. The override is read by admission and
 // the levers view as any other (levers-auto.mjs leverStatesIn): `off` pins the lever off, `trial` puts it
@@ -40,13 +46,16 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { codexRefusal } from './admission-model.mjs';
-import { batchPaths, deskConfigRoot, leverRow, namedRepos, repoConfigValues, rowArms, rowStates, rowTrial } from './desk-env.mjs';
+import { batchPaths, currentRepo, deskConfigRoot, leverRow, namedRepos, repoConfigValues, rowArms, rowStates, rowTrial } from './desk-env.mjs';
 import { auditP0Replay } from './levers-audit.mjs';
 import { KEPT_STATES, LIGHT_VALUE, PAIR_CHOICES, REGISTRY, decideChoices, isValued, repoValuesOf, stopsArms, trialArms } from './lever-registry.mjs';
 import { appendChecked, BY_HAND, byHand, isStateChange, keptByDesk, read, spendsNeedsYou, stampAfter as stamp } from './lever-log.mjs';
 import { armStops, exposureOf, isPairKey, leverStatesIn, pairKey, pairTrial, reviewTrials, trialId } from './levers-auto.mjs';
 import { LEVER as LIGHT_LEVER, byHandWhy, lightRecord, lightWhy, replayEvents } from './light-reviewers.mjs';
 import { CATEGORY, VALUES, choicesOf, recordLeverDecision } from './lever-changes.mjs';
+import { approveLive, endLive, liveDir, liveStanding, liveTally } from './model-router-live.mjs';
+import { readLedger } from './model-router-paid.mjs';
+import { pilotReport } from './model-router-pilot.mjs';
 import { appendDecisions } from './decisions.mjs';
 import { readDecisions } from './digest.mjs';
 import { resolveRepo as resolveShown, shortName, Usage } from './desk-q-model.mjs';
@@ -455,7 +464,33 @@ export function approve({ repo, lever, value, configRoot = deskConfigRoot(), now
   return { event, repo: r, text: `levers approve: ${event.reason} in ${r.name}. It draws tickets only where the levers row names trial:${lever}=${value}` };
 }
 
-const USAGE = 'usage: levers decide <repo> <lever> off|trial|<value> [--share <s>] · levers undo <repo> <lever> · levers clear <repo> <lever> <arm> · levers replay <repo> <results.json> · levers approve <repo> <lever> <value>';
+// Live model routing in `repo` (model-router-live.mjs): `what` is the kind of work to turn it on for, `off` or `status`.
+// Turning it on is Ben's alone, so it needs a `terminal`, which neither desk's jobs nor a Claude session's commands
+// have; turning it off needs none. -> { text }
+export function route({ repo, what, capUsd = null, configRoot = deskConfigRoot(), now = new Date(), terminal = !!process.stdin.isTTY, worker = process.env.DESK_AUTOPILOT_WORKER === '1',
+  here = () => currentRepo().slug, report = pilotReport }) {
+  const r = resolveRepo(repo, configRoot);
+  if (what === 'status') return { text: `levers route: ${routeStatus(r)}` };
+  if (worker) refuse('levers route: a worker cannot change it');
+  if (what === 'off') {
+    return { text: endLive({ repo: r.slug, now }) ? `levers route: off in ${r.name}. From the next pass its repairs start on the configured model; running workers finish`
+      : `levers route: it is not on in ${r.name}, so there is nothing to turn off` };
+  }
+  if (!terminal) refuse(`levers route: turning it on is your own call, so run it yourself in a terminal: levers route ${r.name} ${what} --cap-usd <n>`);
+  if (here() !== r.slug) refuse(`levers route: run it in ${r.name}'s checkout, where the pilot's tickets are`);
+  const { refused, approval } = approveLive({ repo: r.slug, activity: what, cap_usd: capUsd, report: report(), now });
+  if (refused) refuse(`levers route: not turned on in ${r.name}: ${refused}`);
+  return { text: `levers route: on for ${approval.activity} in ${r.name} from the next pass, on ${approval.routes.join(', else ')}, until $${approval.cap_usd} is spent. Turn it off with levers route ${r.name} off` };
+}
+function routeStatus(r) {
+  const s = liveStanding();
+  if (!s || (s.approval && s.approval.repo !== r.slug)) return `off in ${r.name}: never turned on there, or since turned on for another repo`;
+  if (!s.approval) return `off in ${r.name}: ${s.why}`;
+  const n = liveTally(readLedger(liveDir()), s.id);
+  return `${s.why ? `off in ${r.name}: ${s.why}` : `on for ${s.approval.activity} in ${r.name}`} · ${n.starts} start(s), ${n.failed} failed, $${n.spent_usd.toFixed(2)} of $${s.approval.cap_usd} spent`;
+}
+
+const USAGE = 'usage: levers decide <repo> <lever> off|trial|<value> [--share <s>] · levers undo <repo> <lever> · levers clear <repo> <lever> <arm> · levers replay <repo> <results.json> · levers approve <repo> <lever> <value> · levers route <repo> repairs --cap-usd <n> · levers route <repo> off|status';
 
 // `--share <s>` or `--share=<s>` from the arguments after the choice. -> { share, ok }
 function shareArg(extra) {
@@ -488,6 +523,11 @@ export const SUBCOMMANDS = {
   approve(repo, lever, choice, extra) {
     if (extra.length || !choice) usage();
     return approve({ repo, lever, value: choice });
+  },
+  route(repo, what, flag, extra) {
+    const change = ['off', 'status'].includes(what);
+    if (change ? flag != null : flag !== '--cap-usd' || extra.length !== 1 || !(Number(extra[0]) > 0)) usage();
+    return route({ repo, what, capUsd: change ? null : Number(extra[0]) });
   },
 };
 if (isMain(import.meta.url, process.argv[1])) {
