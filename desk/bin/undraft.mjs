@@ -38,7 +38,8 @@
 //           verdict check alone is red, as it is on a carried verdict: the pass sends
 //           it to a review worker (fix-tries.mjs reviewTry), and to the person once no try is left.
 //           `targeted`, when set, is what an older clean review that did not carry still needs
-//           read at the head (reviewScope), so that review worker reads only that
+//           read at the head (reviewScope), so that review worker reads only that. `seat`: its review is
+//           clean but ran with no Codex seat, so it is reviewed again (fix-tries.mjs seatTry)
 //   checks  a required check is red: the pass sends it to a fix worker (fix-tries.mjs draftChecksFix),
 //           and to the person once no try is left; `failing` is the gate's failing checks
 //   findings  the review at its head found a P0, a P1 or a listed P2 not deferred, or a requirement gap where §3
@@ -82,6 +83,7 @@ import {
   isBaseMerge,
   treeOf,
 } from './base-merge.mjs';
+import { seatMissing } from './codex-seat.mjs';
 import { pairs } from './desk-env.mjs';
 import { draftReleased } from './draft-hold.mjs';
 import {
@@ -115,6 +117,7 @@ import {
   isHuman,
   latestPerCheck,
   loginIn,
+  pinnedMerge,
   since,
   skippedOnly,
   utcMinute,
@@ -241,8 +244,9 @@ export function cleanAtHead(reviews, handle, head, row) {
 // (carry(sha, body), given the review's body: verdictCarries, or restsOnCarries with the review-reuse
 // lever on) is read as at the head; `carried` names its commit, and `range` the base range checked when
 // carry returns one. A clean one that does not hold there gets `targeted`, what scope(sha, body) says
-// the head still needs read (reviewScope), when it says one.
-export function verdictAtHead(reviews, handle, head, clean, carry, scope = null) {
+// the head still needs read (reviewScope), when it says one. A clean one `seat(body, sha)` gives a reason to
+// hold (codex-seat.mjs seatMissing: it ran with no Codex seat) is not clean, and `v.seat` says that is all.
+export function verdictAtHead(reviews, handle, head, clean, carry, scope = null, seat = seatMissing) {
   const plain = !Object.keys(pairs(clean)).length;
   const review = latestReview(reviews, handle);
   const verdict = plain ? null : review?.verdict ?? null;
@@ -259,7 +263,16 @@ export function verdictAtHead(reviews, handle, head, clean, carry, scope = null)
   } else if (older && was.clean) targeted = scope?.(found.sha, review?.body) || null;
   // The older head a clean verdict that does not hold here was posted for.
   const cleanAt = !held && older && was.clean ? found.sha : null;
+  const unread = v.clean && found ? seat(plain && !carried ? v.review?.body : review?.body, carried ?? head) : null;
+  if (unread) v = { clean: false, settle: true, seat: true, why: unread };
   return { plain, review, verdict, found, carried, range, targeted, cleanAt, v };
+}
+// Why a merge of the PR with `reviews`, at `head`, waits for a Codex seat, or null: `logins`' latest desk review,
+// at whichever of its commits, is clean and ran with none (verdictAtHead `v.seat`). `row`: §4 Clean review verdict.
+export function unseatedWhy(reviews, logins, head, row) {
+  if (!logins || !head) return null;
+  const { v } = verdictAtHead(reviews ?? [], logins, head, rowSet(row) ? row : DESK_REVIEW_CLEAN, () => true);
+  return v.seat ? v.why : null;
 }
 
 // Whether a review verdict posted on `from` still holds at `head`: `head` is reached from `from` by
@@ -742,7 +755,7 @@ export function buildPark(question, readPr, cfg) {
 // where that PR is green at its head with a clean review there: nothing but a merge holds it, so it is
 // no park. Its wording is not read: post-merge steps in it depend on the merge and never block it.
 // readPr() -> { state, number, head, checks }; cfg: { required, advisory, verdict(pr) -> { clean },
-// ready (§3 pr-ready, or `yes` with the batch's approval), merge (desk-env mergeGrant) }. Returns null
+// ready (§3 pr-ready, or `yes` with the batch's approval), merge (desk-env mergeGrant), repo (owner/name) }. Returns null
 // to leave the park as it is; { call: 'done', pr, head } where desk may undraft and merge it, so the
 // ticket is recorded done on that PR; { call: 'ask', act, pr, head, question } where a row keeps desk from
 // it, the merge question for the person naming that row, `act` its code (step-acts.mjs).
@@ -756,7 +769,7 @@ export function mergePark(cond, readPr, cfg) {
   const said = { pr: pr.number, head: pr.head };
   const off = [...(cfg.ready === 'yes' ? [] : [`config §3 pr-ready is "${cfg.ready ?? 'unset'}"`]), ...(cfg.merge?.by ? [] : [cfg.merge?.why ?? 'no merge grant was read'])];
   if (!off.length) return { call: 'done', ...said };
-  return { call: 'ask', act: cfg.ready === 'yes' ? 'merge' : 'undraft', ...said, question: `PR #${pr.number} is green at ${at} with a clean review, and desk does not merge it because ${off.join(', and ')}: undraft and merge it on GitHub, or set that row to yes with /desk-setup, and desk merges it; the ticket is then done` };
+  return { call: 'ask', act: cfg.ready === 'yes' ? 'merge' : 'undraft', ...said, question: `PR #${pr.number} is green at ${at} with a clean review, and desk does not merge it because ${off.join(', and ')}: undraft it, then merge it ${pinnedMerge(pr.number, cfg.repo, { head: pr.head })}, or set that row to yes with /desk-setup, and desk merges it; the ticket is then done` };
 }
 
 // A body with `_drag <file>_` cells left and a fenced ```evidence block, where §4 Evidence workflow
@@ -1204,6 +1217,7 @@ function draftCall(t, pr, cfg, { off, idle, aside }) {
     const state = codeRed.length ? gate.failing.filter((f) => (cfg.stateChecks ?? []).some((x) => x.name === f.name)) : [];
     return { ...notGreen, call: 'checks', failing: codeRed, ...(state.length ? { state } : {}) };
   }
+  if (v.seat) return { ...person('review', v.why, `review #${n} at its head with Codex`), call: 'review', seat: true };
   if (!v.clean && !v.settle) return { ...person('review', v.why, `review #${n} at its head`), call: 'review', ...(targeted ? { targeted } : {}) };
   if (!v.clean) return person('settle', v.why, `settle the findings or gaps on #${n}`);
   // Red on any other state check alone, a clean draft leaves draft as a green one does: the reviewer

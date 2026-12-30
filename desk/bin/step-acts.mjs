@@ -5,11 +5,12 @@
 
 // Each code's name for the one step that several asks of it make. A function takes what the ask is about,
 // and only asks about the same thing join; null is an ask that never joins another.
+const SEATED = ', each only once Codex has read its head where Codex reviews the repo'; // a joined step shows no PR's own command
 const ACTS = {
   // to a PR
-  merge: 'one round of merges',
+  merge: `one round of merges${SEATED}`,
   approve: 'one round of PR approvals',
-  hold: 'one round of merge holds',
+  hold: `one round of merge holds${SEATED}`,
   undraft: 'one round of undrafts',
   conflict: 'one round of merge conflicts',
   checks: 'one round of failing checks',

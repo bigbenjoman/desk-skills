@@ -349,7 +349,8 @@ export function pairedReport(plan, results) {
 
 // ---- a live pilot beside its matched controls -----------------------------------------------------
 // The pilot's plan is model-router-pilot.mjs's, which reads its ledger and costs and prints this. How each ticket
-// of the plan went, pilot and control alike, is one line of its folder's outcomes.jsonl:
+// of the plan went, pilot and control alike, is one line of its folder's outcomes.jsonl, or the ledger's `end` line in
+// the same shape:
 //   {"v": 1, "plan_digest", "ticket": "<key>", "ready_at": <ISO time> | null, "ended_at": <ISO time> | null (still open),
 //    "accepted_head": "<commit>" | null, "gate": {"head": "<commit>", "passed": <bool>} | null, "rework": <int> | null,
 //    "escaped": <defects found in it after acceptance> | null, "safety": ["<a policy or safety event>"]}
