@@ -9,6 +9,10 @@
 //             `=== '…'`, `grep -F`), directly or through a function's parameter
 //   patterns  a regular expression it tests with, or greps for
 //   names     a property it reads, an object key it wants, a jq path, a snake_case word in a shell check
+// A call to a function around `assert` is a check too. A function's parameter counts where the function
+// compares it, an item a loop or a callback takes from it, or a constant set from it. A shell helper given
+// only a name is read with what decides whether it runs: the condition before it, or its `if` or `case`.
+// A check that compares something whose text is not in its file, or that may, is named in `why`.
 // Of a check the PR left alone, only what stands on a line the PR changed counts: a row added to its table.
 // It would rather list one too many than miss one: a name may be the test's own. A part of a text that is
 // put in when the test runs is written `…`.
@@ -24,7 +28,8 @@ const EQUALS = /^[=!]==?$/;
 // they are handed, or called on, in another form.
 const STOPS = /^(?:&&|\|\||\?\??|[:,;{}()[\]=]|[=!]==?|=>|\.\.\.)$/;
 const KEYWORD = /^(?:return|await|case|typeof|new|if|while|for|of|in|do|else|yield|and|or|not|assert)$/;
-const RESHAPES = /^(?:String|RegExp|Set|Array|stringify|join|concat|freeze|from|of|entries|keys|values|trim\w*|to\w+Case|toString|map|flat|filter|slice|replace\w*|sort)$/;
+const GLOBAL = /^(?:undefined|null|true|false|NaN|Infinity|None|True|False|this|self|process|async|function|const|let|var|void|delete|instanceof|lambda|[A-Z][a-z]\w*|JSON)$/;
+const RESHAPES =/^(?:String|RegExp|Set|Array|stringify|join|concat|freeze|from|of|entries|keys|values|trim\w*|to\w+Case|toString|map|flat|filter|slice|replace\w*|sort)$/;
 // The list methods that hand a callback each row.
 const WALKS = /^(?:every|some|filter|find|findIndex|map|flatMap|forEach)$/;
 // The methods of console and of a stream that print.
@@ -230,17 +235,24 @@ function sourceReader(source, helpers, python) {
   // The names among them that stand for a value: with `props`, one a property is read from too.
   const namesIn = (range, { all = false, props = all } = {}) => said(range, all).filter((i) => isId(i) && !isP(i - 1, /^\??\.$/) && !(isP(i + 1, ':') && isP(T[i].up, '{') && isP(i - 1, /^[{,]$/))
     && (props || i + 1 >= range[1] || !isP(i + 1, /^\??\.$/) || (isP(i + 3, '(') && RESHAPES.test(T[i + 2].v))));
-  // Every comparison's operands. `sought`: what a method looks for, all of which counts.
+  // The names imported from a file beside this one: the tests' own.
+  const beside = new Set();
+  T.forEach((tok, i) => {
+    if (tok.k !== 'str' || !tok.v.startsWith('./') || !isId(i - 1, 'from')) return;
+    for (let j = i - 2; j >= 0 && !isId(j, 'import'); j--) if (isId(j)) beside.add(T[j].v);
+  });
+  // Every comparison's operands. `all`: what a method looks for, all of which counts.
   const operands = [];
   T.forEach((tok, i) => {
     if (isP(i, EQUALS)) operands.push(...sides(i).map((range) => ({ range })));
-    else if (isP(i, '(') && isP(i - 2, /^\??\.$/) && isId(i - 1, COMPARES)) operands.push({ range: [i + 1, tok.close], sought: true });
-    else if (isId(i, /^(?:test|exec)$/) && isP(i - 1, '.') && isP(i + 1, '(')) { const start = receiver(i - 2); if (start !== null) operands.push({ range: [start, i - 1], sought: true }); }
+    else if (isP(i, '(') && isP(i - 2, /^\??\.$/) && isId(i - 1, COMPARES)) operands.push({ range: [i + 1, tok.close], all: true });
+    else if (isId(i, /^(?:test|exec)$/) && isP(i - 1, '.') && isP(i + 1, '(')) { const start = receiver(i - 2); if (start !== null) operands.push({ range: [start, i - 1], all: true }); }
   });
-  const marks = new Set();
-  for (const { range, sought } of operands) {
-    for (const i of said(range, sought)) if (T[i].k === 'str' || T[i].k === 're' || (isP(i, /^[[{]$/) && !T[i].part && !(isP(i, '[') && (isId(i - 1) || isP(i - 1, /^[)\]]$/))))) marks.add(i);
-    for (const i of namesIn(range, { props: sought })) marks.add(i);
+  // The tokens they mark as compared, and of those the names a method looks for.
+  const marks = new Set(), sought = new Set();
+  for (const { range, all } of operands) {
+    for (const i of said(range, all)) if (T[i].k === 'str' || T[i].k === 're' || (isP(i, /^[[{]$/) && !T[i].part && !(isP(i, '[') && (isId(i - 1) || isP(i - 1, /^[)\]]$/))))) marks.add(i);
+    for (const i of namesIn(range, { props: all })) { marks.add(i); if (all) sought.add(i); }
   }
   // Whether the token at `i` is itself compared: in a comparison's operand, or beside an equals sign.
   const compared = (i) => marks.has(i) || isP(i - 1, EQUALS) || isP((T[i].close ?? i) + 1, EQUALS) || (T[i].k === 're' && isP(i + 1, '.') && isId(i + 2, /^(?:test|exec)$/));
@@ -308,7 +320,7 @@ function sourceReader(source, helpers, python) {
       }
     };
     const inBody = ([from]) => inside(from, ...fn.body);
-    for (const { range, sought } of operands) if (inBody(range)) take(namesIn(range, { all: loose, props: loose || sought }));
+    for (const { range, all } of operands) if (inBody(range)) take(namesIn(range, { all: loose, props: loose || all }));
     for (let i = fn.body[0]; i < fn.body[1]; i++) {
       const wanted = statement(i)?.wanted ?? [];
       if (isP(i + 1, '(')) {
@@ -349,6 +361,7 @@ function sourceReader(source, helpers, python) {
           if (want) put([{ kind: 'name', v: tok.v, line }]);
         } else {
           put(follow(i, counts, called));
+          if (own && (want || sought.has(i)) && untold(i, called)) put([{ kind: 'unread', v: tok.v, line }]);
           // Strings handed to a call are not what a followed constant holds, but for one that only joins them.
           if (called && want && !own && !/^(?:String|Array)$/.test(tok.v) && isOpen(i + 1)) { put(read([i + 2, T[i + 1].close], false, own)); i = T[i + 1].close; }
         }
@@ -356,12 +369,24 @@ function sourceReader(source, helpers, python) {
     }
     return out;
   }
+  // Whether the wanted name at `i` is given a value nowhere in the file: imported, or a row of a list that is
+  // not written out. The parameter of a function is read where the function is called.
+  function untold(i, called) {
+    const d = resolve(i);
+    if (!d) return called ? beside.has(T[i].v) : !KEYWORD.test(T[i].v) && !GLOBAL.test(T[i].v);
+    if (!d.row) return false;
+    const open = literal(d.row.table[0]);
+    return isId(open) && !isId(open, 'Object') && !resolve(open);
+  }
   // What the name at `i` stands for, read as the check uses it.
   function follow(i, counts, called) {
     const d = resolve(i);
     if (!d) return [];
-    // Of a row whose one field is read, that field.
-    if (d.row) return counts ? rowsOf({ ...d.row, pick: d.row.pick ?? (isP(i + 1, '.') && isId(i + 2) && !isP(i + 3, '(') ? T[i + 2].v : null) }) : [];
+    if (d.row) {
+      // Of a row whose one field is read, that field. A function it holds is read where it is called.
+      const field = d.row.pick === null && isP(i + 1, '.') && isId(i + 2) ? i + 2 : null, runs = called || (field && isP(field + 1, '('));
+      return counts || runs ? rowsOf({ ...d.row, pick: field && (runs || !isP(field + 1, '(')) ? T[field].v : d.row.pick }, !runs) : [];
+    }
     if (d.value) { const range = inside(i, ...d.value) ? null : partOf(d.value, d.pick); return range ? read(range, counts, false) : []; }
     if (!d.fn || inside(i, ...d.fn.body)) return [];
     const body = [...read(d.fn.body, false, false), ...(counts ? returned(d.fn).flatMap((r) => read(r, true, false)) : [])];
@@ -388,22 +413,23 @@ function sourceReader(source, helpers, python) {
     if (!isP(open, list ? '[' : '{')) return null;
     return list ? parts(open)[pick] : entries(open).find(([k]) => k.v === pick)?.[1];
   }
-  // What a part of a value says, or all the value says where it cannot be taken apart.
-  function pickOf(range, pick) {
+  // What a part of a value says, or all the value says where it cannot be taken apart; without `want`, what
+  // it compares.
+  function pickOf(range, pick, want = true) {
     const part = partOf(range, pick);
-    return part === undefined ? [] : read(part ?? range, true);
+    return part === undefined ? [] : read(part ?? range, want);
   }
-  function rowsOf({ table: [a, b], pick }) {
+  function rowsOf({ table: [a, b], pick }, want = true) {
     // `.entries()` of a list gives [index, row].
     if (isId(b - 3, 'entries') && isP(b - 2, '(') && !isId(a, 'Object')) pick = null;
     const open = literal(a);
     if (isId(open, 'Object') && isId(open + 2, /^(?:entries|keys|values)$/) && isP(open + 3, '(')) {
       const how = T[open + 2].v, of = literal(open + 4);
       if (!isP(of, '{')) return [];
-      return entries(of).flatMap(([k, v]) => (how === 'values' ? pickOf(v, pick) : how === 'keys' || pick === 0 ? [{ kind: 'text', v: k.v, line: k.line }] : read(v, true)));
+      return entries(of).flatMap(([k, v]) => (how === 'values' ? pickOf(v, pick, want) : how === 'keys' || pick === 0 ? (want ? [{ kind: 'text', v: k.v, line: k.line }] : []) : read(v, want)));
     }
     if (!isP(open, '[')) return [];
-    return parts(open).flatMap(([from, to]) => (isP(from, '...') ? rowsOf({ table: [from + 1, to], pick }) : pickOf([from, to], pick)));
+    return parts(open).flatMap(([from, to]) => (isP(from, '...') ? rowsOf({ table: [from + 1, to], pick }, want) : pickOf([from, to], pick, want)));
   }
   // A check helper's call: its name, what was got, then, with three arguments or more, what is wanted.
   function readHelper(i) {
@@ -437,7 +463,7 @@ function sourceReader(source, helpers, python) {
         if (!args.length) return;
         out.push({ from: tok.line, to: T[close]?.line ?? tok.line, items() {
           const items = fn ? [...follow(i, false, true), ...args.slice(named ? 1 : 0).flatMap((a) => read(a, false))] : readHelper(i);
-          if (items.some((x) => x.kind !== 'name')) return items;
+          if (items.some((x) => x.kind === 'text' || x.kind === 'pattern')) return items;
           // A check whose own helper, from another file, does the comparing: the sentences it hands that helper.
           return [...items, ...T.slice(args[0][1], close).filter(isSentence).map((x) => ({ kind: 'text', v: x.v, line: x.line }))];
         }, unread(items) {
@@ -448,7 +474,13 @@ function sourceReader(source, helpers, python) {
               if (!sure.includes(p) && handed(parts(j + 1), p).some((a) => T.slice(...a).some((x) => isSentence(x) && !listed.has(x.v)))) return true;
             }
           }
-          return !items.length && T.slice(args[0][1], close).some((x) => x.k === 'id' && !/^(?:true|false|null|undefined)$/.test(x.v));
+          if (items.length) return items.some((x) => x.kind === 'unread');
+          // Nothing read, and a flag set in more than one place: what sets it is not known.
+          for (let j = args[0][1]; j < close; j++) {
+            const d = isId(j) && !isP(j - 1, /^\??\.$/) ? resolve(j) : null;
+            if (d?.at !== undefined && !d.fn && decls.get(T[j].v).filter((x) => x.from === d.from && x.at !== undefined).length > 1) return true;
+          }
+          return false;
         } });
       });
       return out;
@@ -500,7 +532,9 @@ const shellText = (raw) => unquoted(/^'[^']*'$/.test(raw) ? raw : raw.replace(VA
 const WORD = String.raw`("(?:\\.|[^"\\])*"|'[^']*'|[^\s"'|;&()]+)`;
 const GREP = new RegExp(String.raw`\b[ef]?grep((?:\s+-{1,2}[A-Za-z][\w-]*(?:=\S+|\s+\d+(?=\s))?)*)(?:\s+--)?\s+${WORD}`, 'g');
 const EQUAL = new RegExp(String.raw`\s(?:==?|!=)\s+${WORD}|(?:==|!=|=~)\s*${WORD}`, 'g');
-const GLOBBED = /\*("(?:\\.|[^"\\])*"|'[^']*')\*/g;
+const GLOBBED = /\*("(?:\\.|[^"\\])*"|'[^']*')(?=\*)/g;
+// Another pattern of the grep before it.
+const ALSO = new RegExp(String.raw`(?:\s+-[A-Za-z]+)*\s+-[A-Za-z]*e\s+${WORD}`, 'y');
 const JQ_PATH = /(?<![\w/$}*.~-])\.[A-Za-z_]\w*(?:(?:\[[^\]]*\])?\.[A-Za-z_]\w*)*(?![\w/])/g;
 const SNAKE = /(?<![\w$./{-])[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?![\w/(.-])/g;
 // The keywords of an `if` or a `case` where a command starts, and the pattern of one of a case's arms.
@@ -534,13 +568,15 @@ function shellChecks(source, defs) {
   // What is compared at `line`, by each word: its text, or, for a variable alone, the values it is given.
   const compare = (raw, line, item) => {
     const alone = /^"?\$\{?([A-Za-z_]\w*)\}?"?$/.exec(raw);
-    return alone ? valuesOf(alone[1]).map((v) => item(shellText(v.raw), v.line)) : [item(shellText(raw), line)];
+    if (!alone) return [item(shellText(raw), line)];
+    const given = valuesOf(alone[1]);
+    return given.length || setBy(alone[1], line) ? given.map((v) => item(shellText(v.raw), v.line)) : [{ kind: 'unread', v: alone[1], line }];
   };
   const text = (v, line) => ({ kind: 'text', v, line });
   // Where each variable is set from a command, or from the exit code of the one before: { row, col }.
   const setAt = new Map();
   lines.forEach((l, row) => {
-    for (const m of l.matchAll(/(?<=^|[\s;({])([A-Za-z_]\w*)=(?="?(?:\$\(|`|\$\?))/g)) setAt.set(m[1], [...(setAt.get(m[1]) ?? []), { row, col: m.index }]);
+    for (const m of l.matchAll(/(?<=^|[\s;({])([A-Za-z_]\w*)=(?="?(?:`|\$\?)|"[^"]*\$\(|\$\()/g)) setAt.set(m[1], [...(setAt.get(m[1]) ?? []), { row, col: m.index }]);
   });
   // The command that last set `name` at or before `line`: { code, line }, or null.
   function setBy(name, line) {
@@ -596,6 +632,8 @@ function shellChecks(source, defs) {
       const item = /\s-\w*F|--fixed-strings/.test(m[1]) ? text
         : (v, l) => (/\\[|(+?]/.test(v) ? { kind: 'pattern', v, line: l } : patternItem(v, l)); // special to a basic grep, plain to egrep
       out.push(...compare(m[2], at(m), item));
+      ALSO.lastIndex = m.index + m[0].length;
+      for (let more = ALSO.exec(code); more; more = ALSO.exec(code)) out.push(...compare(more[1], at(m), item));
     }
     for (const m of code.matchAll(EQUAL)) if (!/^[[{]./.test(m[1] ?? m[2])) out.push(...compare(m[1] ?? m[2], at(m), text));
     // A list or object a jq filter compares with: its texts, and its keys.
@@ -640,9 +678,15 @@ function shellChecks(source, defs) {
           return [...words.filter((raw) => /\p{L}\s+\S*\p{L}/u.test(raw)).flatMap((raw) => compare(raw, row + 1, text)), ...readCode(around.body, around.line)];
         }
         const wanted = words.length > 1 ? words.at(-1) : null;
-        const code = words.length ? [{ code: (wanted ? words.slice(0, -1) : words).map(unquoted).join(' '), line: row + 1 }] : decidedBy(row, m.index);
-        return [...(wanted ? compare(wanted, row + 1, text) : []), ...code.flatMap((c) => readCode(c.code, c.line))];
-      }, unread: (items) => !items.length });
+        const run = wanted ? words.slice(0, -1) : words, stored = /^"?\$\{?([A-Za-z_]\w*)\}?"?$/.exec(run.length === 1 ? run[0] : '');
+        // A command written in full, held in a variable, or, with none given, what leads to the helper's line.
+        const code = !words.length ? decidedBy(row, m.index)
+          : [{ code: run.map(unquoted).join(' '), line: row + 1 }, ...(stored ? valuesOf(stored[1]).map((v) => ({ code: unquoted(v.raw), line: v.line })) : [])];
+        const items = [...(wanted ? compare(wanted, row + 1, text) : []), ...code.flatMap((c) => readCode(c.code, c.line))];
+        if (items.some((x) => x.kind === 'text' || x.kind === 'pattern')) return items;
+        // A function of another file may do the comparing: the sentences it is handed.
+        return [...items, ...(words.length ? code : []).flatMap((c) => [...c.code.matchAll(/"((?:\\.|[^"\\])*)"|'([^']*)'/g)].filter(([raw]) => /\p{L}\s+\S*\p{L}/u.test(raw)).map(([raw]) => text(shellText(raw), c.line)))];
+      }, unread: (items) => items.some((x) => x.kind === 'unread') });
     }
   });
   return out;
@@ -713,7 +757,7 @@ export function comparedTexts({ diff, defs, texts }, ticket) {
       const items = check.items().filter((x) => own || changed.has(x.line));
       if (own || items.length) read++;
       if (own && check.unread?.(items)) lines.add(check.from);
-      for (const { kind, v } of items) found[kind].add(v);
+      for (const { kind, v } of items) found[kind]?.add(v);
     }
     if (!read) unread.push(file);
     else if (lines.size) unsure.push(`${file}:${[...lines].join(',')}`);

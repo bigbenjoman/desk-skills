@@ -81,7 +81,7 @@ t('AC4 and one under a name no other suite uses', js("verify('n', f(), 'the want
 t('a function that only prints what it is handed is no check helper', js("note('n', 'an in put');", '', 'const note = (name, more) => { console.log(name, more); };\n'), '[[],[],[]]');
 const wrongWord = ['behaviours', 'graduation', 'whats_new', 'machine_load', 'review_cost_report', 'seat_report'].filter((s) => {
   const got = read(`tests/test_${s}.mjs`, readFileSync(new URL(`test_${s}.mjs`, import.meta.url), 'utf8'));
-  return got.why || !got.texts.length;
+  return /^no check/.test(got.why) || !got.texts.length;
 });
 t('AC4 the suites here whose helper prints BAD or NOT OK are read', wrongWord.join(), '');
 const half = comparedTexts({ diff: '+++ b/tests/a.mjs\n@@ -0,0 +1,1 @@\n+++ b/tests/b.mjs\n@@ -0,0 +1,1 @@\n', defs: DEFS,
@@ -108,7 +108,10 @@ const shBad = (body, kept = '') => show(comparedTexts({ diff: `+++ b/tests/test_
 t('AC4 a shell check on the else line of its if', shBad(ELSE('if [ "$rc" -eq 1 ] && grep -qF "$BT/x.sh: declares no layer" <<< "$out"')), '[["…/x.sh: declares no layer"],[],[]]');
 t('AC4 with an if closed before it, an elif and a loop between', shBad('if grep -qF "the first text" o; then\n  if grep -qF "not of this check" o; then ok a; fi\nelif grep -qF "a second text" o; then ok b\nelse while read -r l; do\n  bad "n"; done; fi').includes('not of this'), false);
 t('and both of its conditions are read', shBad('if grep -qF "the first text" o; then ok a\nelif grep -qF "a second text" o; then ok b\nelse while read -r l; do\n  bad "n"; done; fi'), '[["a second text","the first text"],[],[]]');
-t('AC4 the arms of a case above it', shBad('case "$out" in\n  *"the wanted text"*|held*) ok "n" ;;\n  *) bad "n" ;;\nesac'), '[["held","the wanted text"],[],[]]');
+t('AC4 the arms of a case above it', shBad('case "$out" in\n  *"the wanted text"*|held*) ok "n" ;;\n  *) bad "n" ;;\nesac'), '[["the wanted text","held"],[],[]]');
+t('AC4 every part of a glob, and every pattern of one grep', sh("check \"n\" '[[ \"$out\" == *\"$H\"*\"the first text\"*\"a second text\"* ]] && grep -q -e \"a third text\" -e \"a fourth text\" o'"), '[["a third text","a fourth text","the first text","a second text"],[],[]]');
+t('AC4 a command held in a variable', sh("same='[ \"$out\" = \"the wanted text\" ]'\ncheck \"n\" \"$same\""), '[["the wanted text"],[],[]]');
+t('AC4 a table whose rows hold what compares', js("const CASES = [\n  ['a name', (s) => s.includes('the first text')],\n  ['b name', (s) => s.includes('a second text')],\n];\nfor (const [name, ok] of CASES) t(name, ok(now), true);"), '[["the first text","a second text"],[],[]]');
 t('AC4 a condition on the line before', shBad('grep -qF "the wanted text" o ||\n  bad "n"'), '[["the wanted text"],[],[]]');
 t('AC4 a variable set from a command: what that command looks for', sh("n=$(grep -cF 'the wanted text' o)\ngot=$(jq -r .held_by f)\ncheck \"n\" '[ \"$n\" = 1 ] && [ \"$got\" = \"$n\" ]'"), '[["the wanted text"],[],["held_by"]]');
 
@@ -122,17 +125,27 @@ t('a check that is read whole is not', named("t('n', f(), 'the wanted text');"),
 // Every suite here, against a second, rough reading of its lines: each text a comparison on them plainly holds.
 const FAILS = readdirSync(new URL('.', import.meta.url)).filter((f) => /\.(?:mjs|sh)$/.test(f)).map((f) => [f, readFileSync(new URL(f, import.meta.url), 'utf8')]);
 const allDefs = FAILS.flatMap(([, text]) => text.split('\n').filter((l) => /FAIL/.test(l))).join('\n');
-const ROUGH = { mjs: [/\.(?:includes|startsWith|endsWith|indexOf)\('([^'\\]+)'/g, /[!=]== '([^'\\]+)'/g], sh: [/\bgrep(?: -\w+)* (?:-- )?'([^'\\]+)'/g, /\bgrep(?: -\w+)* (?:-- )?"([^"$\\]+)"/g, /\*"([^"$\\]+)"\*/g, / = "([^"$\\]+)" \]/g] };
-const lost = [], open = [];
+const ROUGH = { mjs: [/\.(?:includes|startsWith|endsWith|indexOf)\('([^'\\]+)'/g, /[!=]== '([^'\\]+)'/g], sh: [/\bgrep(?: -\w+)* (?:-- )?'([^'\\]+)'/g, /\bgrep(?: -\w+)* (?:-- )?"([^"$\\]+)"/g, /\*"([^"$\\]+)"\*/g, / = "([^"$\\]+)" \]/g, /\bgrep [^|]*-e "([^"$\\]+)"/g] };
+const CHECK = /^\s*(?:t\(|check ")|\b(?:ok|bad) "/;
+const lost = [], texts = {};
 for (const [f, text] of FAILS.filter(([f]) => f.startsWith('test_'))) {
   const got = comparedTexts({ diff: `+++ b/${f}\n@@ -0,0 +1,${text.split('\n').length} @@\n`, defs: allDefs, texts: { [f]: text } }, '');
   const all = [...got.texts, ...got.patterns].join('\n');
   text.split('\n').forEach((l, i) => {
-    if (!/^\s*(?:#|\/\/)/.test(l)) for (const re of ROUGH[f.split('.').pop()]) for (const [, x] of l.matchAll(re)) if (/\p{L}\s+\S*\p{L}/u.test(x) && !all.includes(x)) lost.push(`${f}:${i + 1} ${x}`);
+    if (CHECK.test(l)) for (const re of ROUGH[f.split('.').pop()]) for (const [, x] of l.matchAll(re)) if (/\p{L}\s+\S*\p{L}/u.test(x.replace(/\b(?:true|false|null|undefined)\b/g, '')) && !all.includes(x)) lost.push(`${f}:${i + 1} ${x}`);
   });
-  if (got.why) open.push(got.why);
+  texts[f] = got.texts;
 }
-console.log(`lost ${lost.length}\n${lost.slice(0, 120).join('\n')}\nopen ${open.length}\n${open.map((x) => x.slice(0, 300)).slice(0, 80).join('\n')}`);
+t('AC4 no check of a real suite loses a text a comparison on its line holds', lost.slice(0, 20).join('\n'), '');
+const SAID = {
+  'test_worker_policy.mjs': ['expected OpenCode Go plus', 'it asked for Claude c2', 'or Claude c1, where DS-1 started'],
+  'test_pass_fix_tries.mjs': ['the pager drops its last row', 'change nothing for them and do not park on them', 'the retry cap is left', 'only the person can settle it'],
+  'test_desk_setup_subscription.mjs': ['Saves one row to `<CONFIG>`', '2. `Pin to <email>`, one per subscription'],
+  'test_lint.sh': ['…/test_nolayer.sh: declares no layer', '…/bare.sh:1: mktemp -d with no template', '…/near_marked.sh:1: mktemp -d with no template'],
+  'test_self_review_growth.mjs': ['naming that row', '**Split** otherwise: file one follow-up ticket'],
+};
+t('AC4 real helpers that loop over their texts, conditions on an if line and tables of functions are read',
+  Object.entries(SAID).flatMap(([f, want]) => want.filter((x) => !texts[f].includes(x)).map((x) => `${f}: ${x}`)).join('\n'), '');
 
 const jest = read('src/x.test.ts', "expect(screen.getByText('Save changes')).toBeVisible();\nexpect(row.status).toEqual({ held_by: 'Nobody yet' });");
 t('another runner\'s expect(…) statements are read', show(jest), '[["Save changes","Nobody yet"],[],["status","held_by"]]');
