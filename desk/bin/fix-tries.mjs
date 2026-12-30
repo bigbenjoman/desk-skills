@@ -1129,8 +1129,11 @@ export const conflictTriesMade = (done, now) => {
 // The conflict tries of `done` with a base read still missing, which the pass fills from the try's own
 // head and the time it was made: [{ i (its index in done), head, at }].
 export const conflictReadsMissing = (done) => (done ?? []).flatMap((x, i) => (x?.kind === 'conflict' && !readsBase(x) && x.head && x.at ? [{ i, head: x.head, at: x.at }] : []));
+// A ticket's `conflict_now` (pass/fix-tries.mjs decideConflictNow) where it was read at PR status ps's own
+// head, else null: a new head may have repaired a file it names.
+export const conflictNowAt = (c, ps) => (c?.pr === ps?.pr && (c?.head ?? null) === (ps?.head ?? null) ? c ?? null : null);
 const repairsCapped = (done) => conflictTries(done).length >= CONFLICT_REPAIRS_MAX;
-// Exported for desk-q audit, which picks spent PRs by the pass's own test.
+// Exported for desk-q's rows and its audit (desk-q-conflict.mjs conflictShown), which pick spent PRs by the pass's own test.
 export const conflictSpent = (done, head, now) => repairsCapped(done) || conflictTriesMade(done, now) >= FIX_TRIES_MAX || conflictTries(done).some((x) => x.head === head);
 const nextConflictTry = (done, pr, head, fix, now) => ({ call: 'requeue', fix: { try: conflictTriesMade(done, now) + 1, of: FIX_TRIES_MAX, pr, head, ...fix } });
 // A try a worker finished, not one the pass ended before any worker ran it (pass.mjs fixTryStale,
@@ -1141,7 +1144,7 @@ export const lastTrySaid = (t, kind = 'conflict') => (t?.fix?.kind === kind && w
 const lastSaid = (t, kind = 'conflict') => (lastTrySaid(t, kind) ? `; the last try said: ${lastTrySaid(t, kind)}` : '');
 // At the overall limit the reason always names the files (`capFiles`), which the person resolves by hand.
 // A merged-tree failure (`check`) names the check and its last line instead.
-const stillInConflict = (t, done, base, files, now, capFiles = files, check = null) => {
+export const stillInConflict = (t, done, base, files, now, capFiles = files, check = null) => {
   const capped = repairsCapped(done), named = capped ? capFiles : files;
   const after = capped ? `${CONFLICT_REPAIRS_MAX} repairs, the most one PR gets` : tries(conflictTriesMade(done, now));
   if (check) return `merged into ${base}, still failing §4 Merged-tree check \`${check.command}\` after ${after}: ${lastLine(check.output)}${lastSaid(t)}`;

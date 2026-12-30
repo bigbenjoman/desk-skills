@@ -10,6 +10,7 @@ import { listBatches } from '../batches.mjs';
 import { buildRecord } from '../check-build.mjs';
 import { seatWait } from '../codex-login.mjs';
 import { onUnlessOff } from '../config-schema.mjs';
+import { importOnly } from '../conflict-record.mjs';
 import { askCategoryIn } from '../decisions.mjs';
 import {
   WAITING_CLASSES,
@@ -54,7 +55,7 @@ import {
   humanReviewed,
   verdictReadAt,
 } from '../undraft.mjs';
-import { tryLabel } from './fix-tries.mjs';
+import { decideConflictNow, tryLabel } from './fix-tries.mjs';
 import {
   cloudHead,
   conflictFilesIn,
@@ -74,7 +75,7 @@ import { join } from 'node:path';
 
 // The files a PR conflicts on, as git works them out against the base; null when it cannot. The
 // merged tree, its conflicting files written with diff3 markers whatever the host's git config, is
-// kept by branch (CONFLICT_TREES) for importOnlyIn.
+// kept by branch with those files (CONFLICT_TREES) for importOnlyIn and the conflict_now step.
 export function conflictFiles(ctx, branch) {
   if (!branch) return null;
   if (!ctx.shOut('git', ['-C', ctx.main, 'fetch', '-q', 'origin', ctx.DEFAULT_BRANCH, branch]).ok) return null;
@@ -82,8 +83,30 @@ export function conflictFiles(ctx, branch) {
   try { o = execFileSync('git', ['-C', ctx.main, '-c', 'merge.conflictStyle=diff3', 'merge-tree', '--write-tree', '--name-only', '--no-messages', `origin/${ctx.DEFAULT_BRANCH}`, `origin/${branch}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); }
   catch (e) { o = e.status === 1 ? String(e.stdout ?? '') : null; }
   const files = conflictFilesIn(o);
-  if (files) ctx.CONFLICT_TREES.set(branch, o.split('\n')[0].trim());
+  if (files) ctx.CONFLICT_TREES.set(branch, { tree: o.split('\n')[0].trim(), files });
   return files;
+}
+// Of `files`, those whose conflicts on `branch`'s merged tree are on import lines only
+// (conflict-record.mjs importOnly). A file git will not show is not.
+export function importOnlyIn(ctx, branch, files) {
+  const tree = ctx.CONFLICT_TREES.get(branch)?.tree;
+  if (!tree) return [];
+  return files.filter((f) => {
+    const r = ctx.shOut('git', ['-C', ctx.main, 'cat-file', 'blob', `${tree}:${f}`]);
+    return r.ok && importOnly(r.out);
+  });
+}
+// The step runSteps (run-phase.mjs) runs to keep the files each PR conflicts on now, for desk-q and its
+// audit (decideConflictNow). `queue()` reads the queue as it stands, and `handlers` and `report` are the
+// pass's. A branch is read again only where no step before this one read it this pass.
+export function conflictNowStep(ctx, { queue, handlers, report }) {
+  return {
+    name: 'conflicting files',
+    snapshot: () => ({ tickets: Object.values(queue().tickets), dry: ctx.dry }),
+    decide: decideConflictNow,
+    handlers: { ...handlers, 'conflict-files': (a) => ctx.CONFLICT_TREES.get(a.branch)?.files ?? conflictFiles(ctx, a.branch) },
+    report,
+  };
 }
 // Whether anyone but the user's own handle, and not a bot, has reviewed or commented on PR n: the line
 // between §3 pr-conflict-unreviewed and pr-conflict-reviewed, read as a draft's is (undraft.mjs). Unread,
