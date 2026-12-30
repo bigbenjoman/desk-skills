@@ -33,7 +33,8 @@ slower than if you had simply waited.
 (`` `apps/api: uv run pytest` ``); `desk-env cmds test-cmd` prints each as `DIR<TAB>CMD` (`DIR` is
 `.` at the root). Run each in its directory with `--cwd`, never as `cd <dir> && …`, and append the
 cap as `--maxWorkers=<cap>` **only to a Jest or Vitest command**, in the form §4 Unit tests gives for
-passing arguments; pytest and other runners reject the flag:
+passing arguments; pytest and other runners reject the flag, and so does turbo, whose tasks
+`with-lock.sh` passes the cap to where it can:
 
 ```bash
 ~/.claude/desk/bin/with-lock.sh test --cwd <DIR> -- <CMD> --maxWorkers=<cap>   # Jest / Vitest
