@@ -21,6 +21,7 @@ import {
 } from '../desk/bin/pass/advance.mjs';
 import { listOf } from '../desk/bin/pass/causes.mjs';
 import { nextWaits } from '../desk/bin/pass/deadlines.mjs';
+import { verdictClean } from '../desk/bin/pass/done-verdict.mjs';
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import {
   BUDGET_RESUME_USD,
@@ -70,7 +71,7 @@ const READS = {
   'settle-links': [], 'live-read': null, 'host-action': null, 'clears-when': { kind: 'none' }, register: { inputs: {}, status: 'new' }, recommends: null, 'ask-gate': null,
   'refuse-lease': false, lifted: false, outage: false, 'exit-code': null, uncommitted: null, approval: { approve: null, missing: null }, 'pr-owner': null,
   'pr-verdict': null, 'park-file': null, 'session-procs': null, progress: PROGRESS, 'pr-conflict': null, 'move-login': null, 'step-label': null,
-  'send-back': true,
+  'send-back': true, 'clean-at-head': false,
 };
 const WRITES = ['set', 'report', 'cloud', 'note', 'finding', 'hold', 'kill', 'park', 'upload', 'worker-head', 'done', 'park-links', 'keep-links', 'decisions', 'handoff', 'fail', 'keep-holds', 'usage-hold'];
 const parksSeen = []; // every park the cases below make
@@ -1026,6 +1027,39 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('DS-1641 AC2 a worker that exits with no marker at Stage 4, its PR open, is sent back too', j([types(quiet).includes('done'), quiet.find((a) => a.type === 'send-back')?.stage, /it said: nothing: it printed no marker/.test(quiet.find((a) => a.type === 'park')?.question)]), '[false,"4",true]');
   const quietDone = advance(snap(ticket('S', { stage: '7/9', early_done: '4' }), logOf('S', 'AUTOPILOT_STAGE: 7/9 pr', [said('AUTOPILOT_STAGE: 7/9 pr'), RESULT])), { 'open-pr': '4489' });
   t('DS-1641 a markerless exit at Stage 7 recorded done clears the stage it was sent back from too', (quietDone.find((a) => a.type === 'done')?.sets ?? []).includes('early_done=null'), true);
+}
+
+// DS-2118: a DONE below Stage 7 whose PR has a verdict clean at its head is at the PR stages: recorded
+// done with no handoff left, not sent back to the stage its session was started at, nor parked.
+{
+  const DONE = 'AUTOPILOT_DONE: pr=3240 jira=In Progress';
+  const OPEN = { pr: '3240', branch: 'fix/V', author: null, state: 'OPEN' };
+  const run = (clean, fields = {}, answers = {}) => {
+    const h = `AUTOPILOT_STAGE: 4/9 verify\n${DONE}`;
+    return advance(snap(ticket('V', { stage: '4/9', handoff_stage: 4, ...fields }), logOf('V', h, [said(h), RESULT])), { 'pr-owner': OPEN, 'clean-at-head': clean, ...answers });
+  };
+  const asked = [];
+  const ok = run((a) => { asked.push(a.pr); return true; });
+  const done = ok.find((a) => a.type === 'done');
+  t('DS-2118 AC1 a DONE at Stage 4 with its PR clean at its head is recorded done, not parked or sent back', j([done?.pr, asked, types(ok).includes('park'), types(ok).includes('send-back')]), '["3240",["3240"],false,false]');
+  t('DS-2118 AC1 the handoff is cleared and the ticket is at the PR stage', j(['stage=7/9', 'handoff=null'].every((f) => done?.sets.includes(f))), 'true');
+  t('DS-2118 AC1 its line says why its stage moved', /its log's last stage is 4\/9, but PR #3240's review is clean at its head, so it is recorded at Stage 7/.test(done?.line), true);
+  const second = run(true, { early_done: 4 });
+  t('DS-2118 AC2 the session after a send-back is recorded done too, clearing the stage it was sent back from', j([types(second).includes('park'), second.find((a) => a.type === 'done')?.sets.includes('early_done=null')]), '[false,true]');
+  const none = run(false);
+  t('DS-2118 AC3 with no clean verdict at the head it is parked as stopped short and sent back, as before', j([types(none).includes('done'), /^STOPPED SHORT/.test(none.find((a) => a.type === 'park')?.question), none.find((a) => a.type === 'send-back')?.stage]), '[false,true,"4"]');
+  const conflict = run(true, {}, { 'pr-conflict': { base: 'main' } });
+  t('DS-2118 one in conflict with its base is parked as a Stage 7 conflict, its round at Stage 7', j([types(conflict).includes('done'), /^CONFLICT at Stage 7/.test(conflict.find((a) => a.type === 'park')?.question), JSON.parse(sets(conflict).find((f) => f.startsWith('last_round=')).slice(11)).stage, sets(conflict).includes('stage=7/9')]), '[false,true,"7/9",true]');
+
+  // The read behind clean-at-head: only the verdict logins' own latest verdict, clean, at the head itself.
+  const CLEAN = 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0';
+  const review = (sha, counts, login = 'ben') => ({ author: { login }, body: `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${sha} ${counts} vendor=codex round=2 -->` });
+  const read = (reviews, { logins = 'ben', row = CLEAN } = {}) => verdictClean({ logins, view: () => ({ headRefOid: HEAD, reviews }) }, '3240', ticket('V'), row);
+  t('DS-2118 a clean verdict at the head reads clean', read([review(HEAD, CLEAN)]), true);
+  t('DS-2118 AC3 none, one at an older head, one with a finding or a gap, or another login\'s does not',
+    j([read([]), read([review('b'.repeat(40), CLEAN)]), read([review(HEAD, CLEAN.replace('p1=0', 'p1=1'))]), read([review(HEAD, CLEAN.replace('gaps=0', 'gaps=1'))]), read([review(HEAD, CLEAN, 'mallory')])]), '[false,false,false,false,false]');
+  t('DS-2118 nor does a PR that could not be read, no login to read by, or no §4 Clean review verdict',
+    j([verdictClean({ logins: 'ben', view: () => { throw new Error('HTTP 502'); } }, '3240', ticket('V'), CLEAN), read([review(HEAD, CLEAN)], { logins: null }), read([review(HEAD, CLEAN)], { row: '' })]), '[false,false,false]');
 }
 
 // issue-1592 AC1: a DESK_FINDING line in a worker's harvested output is handed to the findings log, and
