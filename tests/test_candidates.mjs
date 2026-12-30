@@ -51,6 +51,7 @@ import {
   slotLines,
   slotOwn,
 } from '../desk/bin/candidates.mjs';
+import { askCovered } from '../desk/bin/covered.mjs';
 import { repositoryOf } from '../desk/bin/desk-q-eta.mjs';
 import { admitHead } from '../desk/bin/desk-q.mjs';
 import { scratch } from './scratch.mjs';
@@ -1064,6 +1065,72 @@ esac
   const id = readAsks(N)[0].id;
   run(N, T0 + DAY, T0 + 1000, 'Show the full bio');
   t('DS-1996 one still open takes the new words rather than a second item', readAsks(N).map((a) => [a.id, a.text.startsWith('SV-1 (Show the full bio) ')]), [[id, true]]);
+}
+
+// A ticket whose question the person put off with not-now is left out until that ends. Each world is a
+// repo of its own in a scratch home, the put-off recorded by needs-you.mjs itself, at the real time.
+{
+  const NEEDS_YOU = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'needs-you.mjs');
+  const T0 = Date.now();
+  const DAY = 24 * 60 * 60 * 1000;
+  const world = () => {
+    const S = scratch('candidates-put-off-');
+    const root = join(S, 'repo');
+    const state = join(S, 'home', '.desk-autopilot', 'acme__sv');
+    const cfg = join(S, 'cfg', 'repos', 'acme__sv');
+    for (const d of [root, state, cfg]) mkdirSync(d, { recursive: true });
+    spawnSync('git', ['init', '-q', root]);
+    spawnSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://github.com/acme/sv.git']);
+    writeFileSync(join(cfg, 'config.md'), `## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${root}\` |\n`);
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(DESK|AUTOPILOT)_/.test(k))),
+      HOME: join(S, 'home'), DESK_CONFIG_ROOT: join(S, 'cfg'), DESK_MACHINE: join(S, 'machine.md') };
+    const putOff = (id) => { const r = spawnSync(process.execPath, [NEEDS_YOU, 'record', 'sv', `ask:${id}`, 'not-now'], { encoding: 'utf8', env, cwd: root }); return r.status === 0 ? 'put off' : `${r.stdout}${r.stderr}`; };
+    // The listing at `at`, its put-offs read as a pass reads them.
+    const listAt = (at, keys = ['SV-3767']) => {
+      const old = process.env.DESK_AUTOPILOT_STATE;
+      process.env.DESK_AUTOPILOT_STATE = state;
+      try {
+        return listCandidates({ project: 'SV', priority: PRIORITY, now: at,
+          reads: { ...readsOf({ issues: keys.map((k) => issue(k, 'Task', 'P2')), desc: Object.fromEntries(keys.map((k) => [k, CLEAN])) }), putOff: defaultReads({ repo: 'acme/sv', root, base: 'main' }).putOff } });
+      } finally { if (old === undefined) delete process.env.DESK_AUTOPILOT_STATE; else process.env.DESK_AUTOPILOT_STATE = old; }
+    };
+    return { state, putOff, listAt };
+  };
+  const offered = (r) => r.offered.map((c) => c.key);
+
+  {
+    const w = world();
+    // The admit triages the ticket, finds it mostly covered and asks, worded by what that triage found.
+    const slot = (at, share) => {
+      const triaged = [];
+      admitRun({ state: w.state, base: 'main', now: at, on: true, deadline: null, checks: { landed: () => true, elsewhere: () => null }, list: () => ({ result: w.listAt(at) }),
+        admit: (k) => { triaged.push(k); askCovered(w.state, k, { path: 'src/bio.ts', share }, at); return { admitted: false, why: `not admitted ${k}: already covered` }; } });
+      return triaged;
+    };
+    const asks = () => readAsks(w.state).map((a) => a.id);
+    t('DS-2126 the free slot triages the ticket and asks about it', [slot(T0, '3 of 4 targets'), asks()], [['SV-3767'], [1]]);
+    t('DS-2126 the person puts the question off', w.putOff(1), 'put off');
+    const until = readFileSync(join(w.state, 'not-now.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).at(-1).deadline;
+    const next = T0 + ADMIT_RETRY_MS + CANDIDATES_EVERY_MS;
+    t('DS-2126 AC4 a free slot the next day neither triages it nor asks again', [slot(next, '4 of 4 targets'), asks()], [[], [1]]);
+    t('DS-2126 AC2 it is listed under left out, as put off until its date', renderLines(w.listAt(next), { project: 'SV' }).find((l) => l.startsWith('left out')),
+      `left out: SV-3767 (put off until ${until.slice(0, 10)} by not-now on needs-you ask:1)`);
+    const last = Date.parse(until);
+    t('DS-2126 AC1 it stays out until the put-off ends', offered(w.listAt(last - 1)), []);
+    t('DS-2126 AC3 past that it is offered and triaged again', [offered(w.listAt(last + 1)), slot(last + DAY, '4 of 4 targets')], [['SV-3767'], ['SV-3767']]);
+  }
+  {
+    const w = world();
+    const ask = (text, until) => addAsk(w.state, text, T0, { until, settles: 'admit' }).id;
+    const reworded = askCovered(w.state, 'SV-1', { path: 'src/a.ts', share: '3 of 4 targets' }, T0).id;
+    const wait = ask(ownWaitText(['SV-2'], { proposeOn: true }), ['SV-2']);
+    const start = ask('start /desk-autopilot SV-3 in a session: no supervisor runs this repo\'s batches, so /desk-admit admitted nothing', ['SV-3']);
+    askCovered(w.state, 'SV-4', { path: 'src/d.ts', share: '3 of 4 targets' }, T0);
+    const put = [reworded, wait, start].map(w.putOff);
+    askCovered(w.state, 'SV-1', { path: 'src/a.ts', share: '4 of 4 targets' }, T0);
+    t('DS-2126 a question reworded since, one not about the ticket and one still open hold nothing', [put, offered(w.listAt(T0 + DAY, ['SV-1', 'SV-2', 'SV-3', 'SV-4'])).toSorted()],
+      [['put off', 'put off', 'put off'], ['SV-1', 'SV-2', 'SV-3', 'SV-4']]);
+  }
 }
 
 process.exit(fails ? 1 : 0);
