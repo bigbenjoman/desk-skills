@@ -83,11 +83,7 @@ import {
 } from './desk-q-eta.mjs';
 import { loginIn } from './gate.mjs';
 import { jiraSearch } from './jira-search.mjs';
-import {
-  entryKey,
-  expired,
-  readRegister,
-} from './not-now.mjs';
+import { askPutOff, readRegister } from './not-now.mjs';
 import {
   PASS_LIMIT_ENV,
   softDeadline,
@@ -855,8 +851,7 @@ const isWaitAsk = (a) => a?.settles === 'admit' && a.until?.length > 0 && String
 const isStartAsk = (a) => String(a?.text ?? '').startsWith('start /desk-autopilot ');
 
 // The tickets whose admit was refused on a question the person put off with not-now, while the put-off
-// holds: Map of key to why it is left out. An ask is put off under `ask:<id>` (needs-you.mjs putOffKey)
-// with the words it had then, so one reworded since is asked again and holds nothing.
+// holds (not-now.mjs askPutOff): Map of key to why it is left out.
 export function putOffAsks(state, now = Date.now()) {
   const repoState = E.repoStateOf(state);
   const out = new Map();
@@ -864,8 +859,7 @@ export function putOffAsks(state, now = Date.now()) {
   if (!asks.length) return out;
   const reg = readRegister(repoState, { write: false, now });
   if (!reg.ok) return out;
-  const held = asks.map((a) => ({ a, e: reg.entries.get(entryKey({ ticket: `ask:${a.id}`, cause: 'ask', subject: '' })) }))
-    .filter(({ a, e }) => e?.deadline && !e.dismissed && !expired(e, now) && String(e.inputs?.need ?? '').includes(a.text))
+  const held = asks.map((a) => ({ a, e: askPutOff(reg, a, now) })).filter(({ e }) => e)
     .sort((x, y) => Date.parse(x.e.deadline) - Date.parse(y.e.deadline));
   // Of several put off about one ticket, the last to end is named.
   for (const { a, e } of held) for (const key of a.until) out.set(key, `put off until ${new Date(e.deadline).toISOString().split('T')[0]} by not-now on needs-you ask:${a.id}`);
