@@ -1065,6 +1065,9 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('DS-2118 a verdict from before the last restart for new Decisions does not, and one posted since does',
     j(['2026-12-20T11:00:00.000Z', '2026-12-20T09:00:00.000Z'].map((decisions_seen) => read([review(HEAD, CLEAN)], { decisions_seen }))), '[false,true]');
   t('DS-2118 nor does one whose posting time is unread, after such a restart', read([{ ...review(HEAD, CLEAN), submittedAt: undefined }], { decisions_seen: '2026-12-20T09:00:00.000Z' }), false);
+  const plain = { ...review(HEAD, CLEAN), body: 'No findings. Nothing deferred or carried.', commit: { oid: HEAD } };
+  t('DS-2118 under a plain-text §4 row a review with no marker is dated the same way',
+    j(['2026-12-20T11:00:00.000Z', '2026-12-20T09:00:00.000Z'].map((decisions_seen) => read([plain], { row: 'no findings', decisions_seen }))), '[false,true]');
   t('DS-2118 nor does a ticket with no worktree, or one git could not read', j([{ worktree: null }, { head: null }, { status: null }].map((x) => read([review(HEAD, CLEAN)], x))), '[false,false,false]');
   const SCRATCH = '?? desk-review-results-abc1234-x1.json\n?? desk-review.md\n';
   t('DS-2118 a review\'s scratch files left in the worktree are not work', read([review(HEAD, CLEAN)], { status: SCRATCH }), true);

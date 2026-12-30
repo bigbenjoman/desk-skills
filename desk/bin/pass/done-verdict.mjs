@@ -3,10 +3,8 @@
 // none), and view(pr), the PR's { headRefOid, reviews }, which throws where GitHub cannot be read. `t`,
 // the ticket, reads its verdict by the logins the pass's own reads count on that PR (verdictHandle).
 import { spawnSync } from 'node:child_process';
-import { lastReviewAt } from '../decisions-change.mjs';
-import { loginIn } from '../gate.mjs';
 import { worktreeHead } from '../live-read.mjs';
-import { cleanAtHead, doneVerdictLine, parseVerdict } from '../undraft.mjs';
+import { cleanAtHead, doneVerdictLine } from '../undraft.mjs';
 import { deskUntracked, treeStatus } from '../untracked.mjs';
 import { verdictHandle } from './shared.mjs';
 
@@ -38,9 +36,10 @@ export function verdictClean({ logins, view, tree = treeOf }, pr, t, row) {
   try {
     const v = view(pr);
     const handle = verdictHandle(t, pr, logins, v?.reviews);
-    if (!cleanAtHead(v?.reviews, handle, v?.headRefOid, row)) return false;
-    const at = lastReviewAt({ reviews: v.reviews }, { isVerdict: (b) => parseVerdict(b) != null, ownLogin: (l) => loginIn(l, handle) });
-    if (t.decisions_seen && !(Date.parse(at ?? '') > Date.parse(t.decisions_seen))) return false;
+    const clean = (reviews) => cleanAtHead(reviews, handle, v?.headRefOid, row);
+    if (!clean(v?.reviews)) return false;
+    // Read again from the reviews posted since, so a plain-text verdict is dated as a marker's is.
+    if (t.decisions_seen && !clean(v.reviews.filter((r) => Date.parse(r.submittedAt ?? '') > Date.parse(t.decisions_seen)))) return false;
     return !!t.worktree && holdsNoMore(tree(t.worktree), v.headRefOid);
   } catch { return false; }
 }
