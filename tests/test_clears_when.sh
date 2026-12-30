@@ -65,8 +65,10 @@ case "\$1 \$2" in
     n="\$3"; jq=""; while [ \$# -gt 0 ]; do [ "\$1" = -q ] && jq="\$2"; shift; done
     [ -f "$T/gh/pr-\$n.json" ] || { echo "gh: HTTP 502 for PR \$n" >&2; exit 1; }
     if [ -n "\$jq" ]; then jq -r "\$jq" "$T/gh/pr-\$n.json"; else cat "$T/gh/pr-\$n.json"; fi; exit 0 ;;
-  "pr list") h=""; jq=""; while [ \$# -gt 0 ]; do [ "\$1" = --head ] && h="\$2"; [ "\$1" = -q ] && jq="\$2"; shift; done
-    [ -n "\$h" ] || { echo "[]"; exit 0; }
+  "pr list") h=""; jq=""; st=""; while [ \$# -gt 0 ]; do [ "\$1" = --head ] && h="\$2"; [ "\$1" = -q ] && jq="\$2"; [ "\$1" = --state ] && st="\$2"; shift; done
+    # The open PRs: $T/gh/open.json ($T/gh/open.fail fails the read).
+    [ -n "\$h" ] || { [ "\$st" = open ] && [ -f "$T/gh/open.fail" ] && { echo "gh: HTTP 502 listing PRs" >&2; exit 1; }
+      [ "\$st" = open ] && [ -f "$T/gh/open.json" ] && { cat "$T/gh/open.json"; exit 0; }; echo "[]"; exit 0; }
     # A file holding a PR as JSON is the list's one entry, read through the caller's -q as gh would.
     f="$T/gh/merged-\$(echo "\$h" | tr / _)"; [ -f "\$f" ] || exit 0
     case "\$(head -c1 "\$f")" in "{") jq -c "[.] | \$jq" "\$f" ;; *) cat "\$f" ;; esac; exit 0 ;;
@@ -172,6 +174,9 @@ PIN=$(printf a%.0s {1..40})
 pushpark P-4 A "git push --force-with-lease=feat/P-4:$PIN origin feat/P-4 succeeds"
 pushpark P-5 C
 pushpark P-6 A "git push origin feat/other succeeds"
+# DS-2124: another author opened a PR for P-12, on a branch of their own, since its push was refused.
+pushpark P-12 A
+echo '[{"number":1980,"title":"fix(x): P-12 their take","headRefName":"grace/P-12","baseRefName":"main","isCrossRepository":false,"isDraft":false,"author":{"login":"grace"}}]' > "$T/gh/open.json"
 # P-8: a ticket's one-off grant for this branch and SHA, with §3's lease row at ask.
 HELD=$(git -C "$T/repo" rev-parse HEAD); REWRITTEN=$(git -C "$T/repo" commit-tree "$HELD^{tree}" -m rewritten)
 git -C "$T/repo" push -q origin "$HELD:refs/heads/feat/P-8"
@@ -751,6 +756,8 @@ check "DS-496 AC2 another 5xx: the park stays, its condition kept for the next p
   '! on_origin P-2 && [ "$(field P-2 state)" = "\"parked\"" ] && [ "$(field P-2 park.clears_when)" = "{\"kind\":\"push-ok\",\"branch\":\"feat/P-2\"}" ] && grep -q "P-2: waiting on \"git push origin feat/P-2 succeeds\" (GitHub still answers 5xx): left parked" <<< "$out"'
 check "DS-496 AC3 any other refusal ends the tries and goes to a person" \
   '! on_origin P-3 && [ "$(field P-3 state)" = "\"parked\"" ] && [ "$(field P-3 park.clears_when)" = "{\"kind\":\"none\"}" ] && [[ "$(field P-3 park.recovery)" == *"git refused it"* ]] && grep -q "P-3: could not check \"git push origin feat/P-3 succeeds\"" <<< "$out"'
+check "DS-2124 AC3 a refused push is not tried once another author's PR names the ticket: it goes to a person, naming that PR" \
+  '! on_origin P-12 && [ "$(field P-12 state)" = "\"parked\"" ] && [ "$(field P-12 park.clears_when)" = "{\"kind\":\"none\"}" ] && [[ "$(field P-12 park.recovery)" == *"PR #1980 by grace already names it"* ]] && grep -q "P-12: could not check .*PR #1980 by grace already names it" <<< "$out"'
 check "DS-496 a lease push §3 does not grant is not made, and says so" \
   '! on_origin P-4 && [ "$(field P-4 park.clears_when)" = "{\"kind\":\"none\"}" ] && grep -q "P-4: could not check \"git push --force-with-lease=feat/P-4:$PIN origin feat/P-4 succeeds\" (config §3 git-force-with-lease is \"ask\"): left parked" <<< "$out"'
 check "DS-496 AC2 a pinned one-off grant for that branch and SHA: the pass makes the lease push and requeues" \
@@ -847,7 +854,13 @@ printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `lease-kinds` | `pr
 LD="$T/leases"; pvl(){ DESK_LEASE_DIR="$LD" node "$B/leases.mjs" list --json 2>/dev/null | jq -r .label | paste -sd',' -; }
 DESK_LEASE_DIR="$LD" DESK_MACHINE="$T/machine-pv.md" node "$B/leases.mjs" acquire preview-build acme --ttl 1200 --no-owner --label acme/site#7 >/dev/null 2>&1
 pushpark P-11 A; q set P-11 result.pr=1911; pr 1911 OPEN true
+# DS-2124: P-13 has no PR of its own, and the open PRs cannot be listed on this pass.
+pushpark P-13 A; : > "$T/gh/open.fail"
 out=$(DESK_CONFIG="$T/config-vercel.md" DESK_MACHINE="$T/machine-pv.md" DESK_LEASE_DIR="$LD" node "$B/pass.mjs" 2>&1)
+rm "$T/gh/open.fail"
+check "DS-2124 AC6 with the open PRs unread, a refused push is not tried, keeps its condition, and says why" \
+  '! on_origin P-13 && [ "$(field P-13 state)" = "\"parked\"" ] && [ "$(field P-13 park.clears_when)" = "{\"kind\":\"push-ok\",\"branch\":\"feat/P-13\"}" ] && [ "$(field P-13 park.recovery)" = null ] && grep -q "P-13: could not check .*the open PRs naming P-13 could not be listed: .*HTTP 502 listing PRs" <<< "$out"'
+q set P-13 state=done
 check "DS-912 with the team's one unit held, the pass does not push, keeps the park, and says it waits on the preview build" \
   '! on_origin P-11 && [ "$(field P-11 state)" = "\"parked\"" ] && [ "$(field P-11 park.clears_when)" = "{\"kind\":\"push-ok\",\"branch\":\"feat/P-11\"}" ] && grep -q "P-11: waiting on \"git push origin feat/P-11 succeeds\" (it waits on the preview build for acme: the preview-build slot for acme is held by acme/site#7" <<< "$out"'
 rm -rf "$LD"

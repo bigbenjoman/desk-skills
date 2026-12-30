@@ -16,7 +16,7 @@ import {
   leverValue,
   stateDir,
 } from './desk-env.mjs';
-import { prWords } from './competing-pr.mjs';
+import { ownElsewhere, prWords } from './competing-pr.mjs';
 import { prsNaming } from './recoveries.mjs';
 import {
   REMOTE_GIT_MS,
@@ -433,7 +433,7 @@ export function renderLastRound({ key, round, answers, branch, worktree, base, c
     `The last round of ${key} reached Stage ${round.stage} and parked. This session starts at Stage ${round.stage} rather than Stage 0: ` +
       `do not redo the stages before it. Check git status and git log in your worktree, and read your resume file ${resumePath} where there is one.`,
     '',
-    ...(at === '7' || (at === '4b' && (commits?.length || competing?.theirs?.length)) ? pushFirst(null, at, { key, competing }) : []),
+    ...(at === '7' || (at === '4b' && (commits?.length || competing?.theirs?.length)) ? pushFirst(null, at, { key, branch, competing }) : []),
     '### Park question',
     '',
     round.question || 'not recorded',
@@ -469,8 +469,8 @@ export function renderNoResume({ round, why, path }) {
 // to send to a review try if the stage keeps handing off (pass.mjs handedOff). `pr` is the ticket's open
 // PR, or null. `competing` is the pass's search of every author's open PRs for the ticket `key` (pass.mjs
 // competingFor), { theirs, own } or { failed }: another author's PR stops the push and any PR, and a
-// failed search is said as one, never as no PR.
-export function pushFirst(pr, stage = '7', { key, competing = null } = {}) {
+// failed search is said as one, never as no PR. One of the ticket's own on `branch` is its PR where `pr` is null.
+export function pushFirst(pr, stage = '7', { key, branch, competing = null } = {}) {
   const self = stage === '4b';
   const check = `node ~/.claude/desk/bin/competing-pr.mjs ${key}`;
   if (competing?.theirs?.length) {
@@ -483,18 +483,17 @@ export function pushFirst(pr, stage = '7', { key, competing = null } = {}) {
       '',
     ];
   }
+  const mine = pr ?? competing?.own?.find((p) => p.head === branch)?.number ?? null;
   const found = competing?.failed != null
     ? [`The pass could not search the open PRs for ${key} (${competing.failed}). That is not proof there is none.`, '']
-    : pr == null && competing?.own?.length
-      ? [`${competing.own.map((p) => `PR #${p.number} (${p.head})`).join(' and ')} is open and this ticket's own: carry on with it, and do not open another.`, '']
-      : [];
+    : mine == null && competing?.own?.length ? [`${ownElsewhere(competing.own)} The rest of this section is for that second case.`, ''] : [];
   return [
     '### Before any review round',
     '',
     ...found,
-    ...(pr != null ? [] : [`Immediately before the first push, and again before \`gh pr create\`, run \`${check}\`: another author's PR may have opened since this briefing was written. Exit 0: carry on. Exit 3 (another author's PR) or 4 (the search failed): do not push or open a PR, and park on the line it prints, unless an answer here already settles that PR by number.`, '']),
-    pr != null
-      ? `Your PR #${pr} is open on this branch. Push every commit not on it yet (push-retry.mjs, after the Stage 5 file's §4 base check) before you ${self ? 'run any review seat' : 'start a review round'}, so a handoff partway through the round loses no work.`
+    ...(mine != null ? [] : [`Immediately before the first push, and again before \`gh pr create\`, run \`${check}\`: another author's PR may have opened since this briefing was written. Exit 0: carry on. Exit 3 (another author's PR) or 4 (the search failed): do not push or open a PR, and park on the line it prints, unless an answer here already settles that PR by number.`, '']),
+    mine != null
+      ? `Your PR #${mine} is open on this branch. Push every commit not on it yet (push-retry.mjs, after the Stage 5 file's §4 base check) before you ${self ? 'run any review seat' : 'start a review round'}, so a handoff partway through the round loses no work.`
       : self
         ? 'The branch has commits and no PR yet: push it (push-retry.mjs, after the Stage 5 file\'s §4 base check) and open the draft PR (desk-pr) before you run any review seat, then carry on with self-review. The PR stays in draft, and its body is finished at Stage 7: a handoff partway through self-review then loses no work, and the next session finds the PR.'
         : 'Where the branch has commits and no PR yet, push it (push-retry.mjs, after the Stage 5 file\'s §4 base check) and open the draft PR (desk-pr) before you run any review round, then post the review on it once the round is done: a handoff partway through the round then loses no work, and the next session finds the PR.',
@@ -559,7 +558,7 @@ export function renderHandoff({ key, stage, data, branch, worktree, base, commit
     '',
     ...(data.midStage ? [`### Left of Stage ${stage}`, '', ...items(data.midStage.left, 'not recorded'), ''] : []),
     ...(data.moved ? movedLines(data.moved, items) : []),
-    ...(stage === '7' || (stage === '4b' && (commits.length || pr != null || competing?.theirs?.length)) ? pushFirst(pr, stage, { key, competing }) : []),
+    ...(stage === '7' || (stage === '4b' && (commits.length || pr != null || competing?.theirs?.length)) ? pushFirst(pr, stage, { key, branch, competing }) : []),
     '### Ticket',
     '',
     key,

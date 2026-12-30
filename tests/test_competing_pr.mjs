@@ -33,22 +33,30 @@ t('AC4 one with no author on the ticket\'s branch is own', nums([mine({ author: 
 t('AC4 with no login of desk\'s known, the one on its branch is own and another is not', nums([mine(), pr(51, 'grace')], { logins: null }), { theirs: [51], own: [60] });
 t('AC4 a PR the ticket records is own, whoever opened it', nums([pr(51, 'grace')], { recorded: [51] }), { theirs: [], own: [51] });
 t('AC3 beside its own, another author\'s is still found', nums([mine(), pr(51, 'grace')]), { theirs: [51], own: [60] });
+const mention = { title: 'fix(x): DS-60 follows DS-50', headRefName: 'fix/DS-60-x' };
+t('a sibling ticket\'s PR that only mentions this one is neither its own nor a competing one', [nums([pr(62, 'ada', mention)]), nums([pr(62, 'grace', mention)])], [{ theirs: [], own: [] }, { theirs: [], own: [] }]);
+t('nor is one titled for this ticket on a sibling\'s branch', nums([pr(62, 'grace', { headRefName: 'fix/DS-60-x' })]), { theirs: [], own: [] });
+t('one naming this ticket first, and another after it, is for this one', nums([pr(51, 'grace', { headRefName: 'patch-1', title: 'fix: DS-50 and DS-60' })]), { theirs: [51], own: [] });
+t('a ticket whose key has no family takes any PR that names it', competing([pr(51, 'grace', { headRefName: 'fix/tidy-docs', title: 'tidy' })], { key: 'tidy-docs' }).theirs.length, 1);
 t('AC5 a near-miss key is not the ticket', nums([pr(51, 'grace', { title: 'fix: DS-501 x', headRefName: 'fix/DS-501' }), pr(52, 'grace', { title: 'fix: ADS-50 x', headRefName: 'x' })]), { theirs: [], own: [] });
 t('the PRs a ticket records are its results, its draft and one it took over', ticketPrs({ result: { pr: '7' }, draft_pr: 8, took_over: '9' }), [7, 8, 9]);
 t('and a ticket not in the queue records none', ticketPrs(undefined), []);
 
 // What the worker is told of each result.
 const at = Date.parse('2026-12-30T12:00:00Z');
-const theirs = verdict(KEY, competing([pr(51, 'grace')], { key: KEY }), at);
+const theirs = verdict(KEY, competing([pr(51, 'grace')], { key: KEY }));
 t('AC3 another author\'s PR exits 3', theirs.code, 3);
 const parkOf = (v) => v.lines.find((l) => l.startsWith('AUTOPILOT_PARK: '))?.slice('AUTOPILOT_PARK: '.length);
 t('AC3 its park names that PR by number and author', parkOf(theirs)?.startsWith(`${KEY} already has PR #51 by grace open`), true);
 t('AC3 and it says not to push or open one', theirs.lines[0].includes('Do not push or open a PR.'), true);
-const two = verdict(KEY, competing([pr(51, 'grace'), pr(52, null)], { key: KEY }), at);
+const two = verdict(KEY, competing([pr(51, 'grace'), pr(52, null)], { key: KEY }));
 t('AC3 two are both named', parkOf(two)?.includes('PR #51 by grace and PR #52 by an unknown author'), true);
 t('AC4 only its own exits 0, with no park', [verdict(KEY, competing([mine()], { key: KEY, logins: 'ada' })).code, parkOf(verdict(KEY, { theirs: [], own: [{ number: 60, head: BRANCH }] })) ?? null], [0, null]);
 t('AC5 none exits 0, with no park', [verdict(KEY, { theirs: [], own: [] }).code, parkOf(verdict(KEY, { theirs: [], own: [] })) ?? null], [0, null]);
-const unread = verdict(KEY, { failed: 'HTTP 502' }, at);
+const ownAt = (head) => verdict(KEY, { theirs: [], own: [{ number: 60, head }] }, { branch: BRANCH }).lines[0];
+t('AC4 its own on its branch is carried on with', ownAt(BRANCH), `own: PR #60 is this ticket's own, on your branch: carry on with it`);
+t('AC4 its own on another branch is named, with when to carry on with it', [ownAt('fix/DS-50-old').includes('PR #60 (fix/DS-50-old) is open for this ticket'), ownAt('fix/DS-50-old').includes('open no other')], [true, true]);
+const unread = verdict(KEY, { failed: 'HTTP 502' }, { now: at });
 t('AC6 a failed search exits 4, saying it is no proof', [unread.code, unread.lines[0].includes('HTTP 502'), unread.lines[0].includes('not proof there is none')], [4, true, true]);
 const clears = unread.lines.find((l) => l.startsWith('AUTOPILOT_PARK_CLEARS_WHEN: '))?.slice('AUTOPILOT_PARK_CLEARS_WHEN: '.length);
 t('AC6 its park clears half an hour on', clears, 'after 2026-12-30T12:30:00.000Z');
