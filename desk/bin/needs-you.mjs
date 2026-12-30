@@ -3922,6 +3922,9 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     return say(true, `posted on PR #${pr}, kept for its next worker and requeued; the next pass sends it to a worker on the PR.`);
   };
   const readPr = (pr, more = '') => ({ ...reads.pr(r, pr, more, { fresh: true }), repo: ghRepoOf(r) });
+  // The PR with what the person's extra try is built from, read once.
+  let tryRead;
+  const readForTry = () => (tryRead ??= readPr(x.t.result.pr, ',baseRefName,reviews,comments'));
   // The person's instruction on an open PR: kept in the briefing and as the fix its next worker starts
   // on, then requeued whoever runs the batch, as a gaps answer is. Read from GitHub first: a worker
   // sent to a PR merged or closed since the last pass has nothing to push to.
@@ -4035,7 +4038,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   // Review feedback settled as the person picked (feedback-options.mjs feedbackAnswer): hand with no
   // login named hands it to the person the item names. Handed on, it waits on them under their name.
   const feedbackDo = () => feedbackAnswer(verb, verb === 'hand' ? (text.trim() || id || item.actions.find(([a]) => a.startsWith('hand '))?.[0].slice(5) || '') : text, item, {
-    r, t: x.t, repo: ghRepoOf(r), reads, readPr, say, send: sendFix, places: () => DR.gapPlacesOf(r, x.t, readPr(x.t.result.pr, ',baseRefName,reviews').v),
+    r, t: x.t, repo: ghRepoOf(r), reads, readPr, say, send: sendFix, places: () => DR.gapPlacesOf(r, x.t, readForTry().v), quoted: (fix) => DR.quoteOpenVerdicts(r, x.t, fix, readForTry),
     // On the person's own PR the request is kept as the pass keeps its own, so the reviewer's answer to it brings the item back.
     waitOn: (login) => {
       const at = new Date(now).toISOString(), m = SO.ownPr(r.slug, x.t) ? queueCmd(r, ['set', ticket, `approval_asked=${JSON.stringify(SO.handedAsk(x.t, login, at))}`]) : { ok: true };
@@ -4153,9 +4156,11 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     case 'fix': {
       const pr = x.t.result.pr;
       if (item.feedback) return feedbackDo();
-      const fix = personReviewFix(x.t, { pr, head: x.t.pr_status?.head, why: stuckOf(x.t, r.ctx)?.why, places: DR.gapPlacesOf(r, x.t, readPr(pr, ',baseRefName,reviews,comments').v) });
+      const fix = personReviewFix(x.t, { pr, head: x.t.pr_status?.head, why: stuckOf(x.t, r.ctx)?.why, places: DR.gapPlacesOf(r, x.t, readForTry().v) });
       if (!fix) return say(false, `PR #${pr}'s stuck reason quotes no review finding, so nothing was sent.`);
-      const no = sendFix(fix);
+      const quoted = DR.quoteOpenVerdicts(r, x.t, fix, readForTry);
+      if (quoted.error) return say(false, `PR #${pr}: ${quoted.error}.`);
+      const no = sendFix(quoted.fix);
       if (no) return say(false, no);
       return say(true, `sent back to a worker on PR #${pr} for one more try at its findings; the review of its new head says whether they are gone.`);
     }
