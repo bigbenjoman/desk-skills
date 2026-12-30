@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync, existsSync, rmSync, statSync, mkdirSync, s
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { parseLiveReads, liveReadPark, readRecord, startRead, saveFixture, prepareCheckout, copyFixtures, saveNamedFixtures, WORKTREE_FIXTURES, estimateOf, capRefusal, spentOn, logSpend, spendFile } from '../desk/bin/live-read.mjs';
+import { endedFault, startFollowRead } from '../desk/bin/pass/follow-read.mjs';
 import { repoStateOf } from '../desk/bin/desk-env.mjs';
 import { waitingOnRead, batchSettled } from '../desk/bin/batch-state.mjs';
 import { shownState } from '../desk/bin/desk-q.mjs';
@@ -116,6 +117,31 @@ t('nor is one whose fetch fails', `${lost.ok} ${/fetching origin's main/.test(lo
 t('nor one with no origin to clone from', prepareCheckout(join(dir, 'none'), { origin: '', branch: 'main' }).ok, false);
 git('-C', co, 'remote', 'set-url', 'origin', join(dir, 'gone.git'));
 t('the origin given is fetched, not the one the clone recorded', prepareCheckout(co, { origin, branch: 'main' }).ok, true);
+
+// ---- DS-2027: the read a merged ticket's follow step names (pass/follow-read.mjs), with a stub command.
+{
+  const reads = join(dir, 'follow-reads');
+  const STEP = { step: 'the nightly log shows the first run', row: null, live_read: 'nightly-log' };
+  const now = new Date('2026-12-28T10:00:00.000Z');
+  let prepared = 0;
+  const prepare = () => { prepared += 1; return { cwd: src, sha: 'b'.repeat(40) }; };
+  const start = (command, more = {}) => startFollowRead({ dir: reads, t: { key: 'L-9' }, steps: [STEP], entry: { name: 'nightly-log', command }, prepare, now, ...more });
+  const ended = async (r) => { for (let i = 0; i < 100 && readRecord(reads, 'L-9', r.id.slice(4, 14), 'nightly-log')?.state !== 'done'; i++) await new Promise((ok) => setTimeout(ok, 50)); return endedFault(r); };
+  const run = start('pwd; echo "job finished"');
+  t('DS-2027 AC1 the entry\'s command runs in the pass\'s checkout, its output kept for the checker',
+    `${await ended(run)} ${readFileSync(run.out, 'utf8').trim().split('\n').map((l) => l.split('/').pop()).join(' ')}`, 'null src job finished');
+  t('DS-2027 AC1 its run is keyed by the ticket and the day, with the steps it is for and when it was read',
+    JSON.stringify([run.id, run.report, run.steps, run.live_read.name, run.live_read.at === run.started]), JSON.stringify(['L-9-2026-12-28-nightly-log', 'live read nightly-log', [{ step: STEP.step }], 'nightly-log', true]));
+  const again = start('sleep 0.3; echo later; exit 3');
+  t('DS-2027 a second read that day is not ended by the first one\'s exit code', readRecord(reads, 'L-9', '2026-12-28', 'nightly-log')?.state, 'running');
+  prepared = 0;
+  t('DS-2027 one still running is taken up, not started twice', `${start('echo twice').pid === again.pid} ${prepared}`, 'true 0');
+  t('DS-2027 one that failed says so', await ended(again), 'live read nightly-log exited 3');
+  t('DS-2027 with no checkout to run in nothing starts', JSON.stringify([start('echo no', { prepare: () => ({ wait: 'busy' }) }), readFileSync(again.out, 'utf8')]), '[{"wait":"busy"},"later\\n"]');
+  const big = start(`node -e 'process.stdout.write("x".repeat(1024 * 1024 + 1))'`, { now: new Date('2026-12-29T10:00:00.000Z'), unlive: true });
+  t('DS-2027 one that printed more than a read may is not judged', await ended(big), 'live read nightly-log printed 1048577 bytes, over the 1048576-byte (1 MiB) cap');
+  t('DS-2027 AC7 a run in a repo naming no ref for what is live says so', `${big.live_read.unlive} ${run.live_read.unlive}`, 'true undefined');
+}
 
 // A ticket's fixtures, copied into its worktree (copyFixtures): from a named batch's state and the
 // repo state above it, where a person saves them.

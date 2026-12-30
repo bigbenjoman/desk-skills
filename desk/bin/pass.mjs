@@ -480,7 +480,6 @@ import {
 } from './follow-session.mjs';
 import {
   followLimit,
-  reportFault,
   reportLate,
   runName,
   startFollow,
@@ -666,7 +665,7 @@ import { shadowRead } from './mirror/shadow.mjs';
 import { launchAttempt } from './model-router-evidence.mjs';
 import { askNarrowed } from './narrowed-rows.mjs';
 import {
-  followGateHeld,
+  followGate,
   itemOwner,
   keptBySession,
   outAt,
@@ -819,6 +818,11 @@ import {
   decideResumeConflicts,
   tryLabel,
 } from './pass/fix-tries.mjs';
+import {
+  endedFault,
+  followRead,
+  gatesHeld,
+} from './pass/follow-read.mjs';
 import {
   harvestRun,
   recordFollow as recordRun,
@@ -8569,7 +8573,8 @@ PASS_CLOCK.mark('follow steps'); // --------------------------------------------
 // stays, and needs-you lists it with what it found; one still pending is checked again later; one it
 // could not read the evidence of (unchecked) is run again on the next pass, once, and only a second
 // unchecked (retried) reaches needs-you, as does one whose checker gave no verdict. A step naming a desk
-// report has it run first, on its own, and its checker started on what it printed. A run is still the
+// report has it run first, on its own, and its checker started on what it printed, as has one naming a
+// §4 Live reads entry (pass/follow-read.mjs). A run is still the
 // same run only while its process carries the run's id. The checker reads this repo's state and queue directories, never another repo's, and
 // the machine's maintenance log, where the release watch records main's tests check. A desk session's run (follow-session.mjs)
 // is stopped and read here too, and its scratch folder cleared. Its lines go in this section's `out`, as the report's
@@ -8605,8 +8610,9 @@ const FOLLOW_HANDLERS = {
     q('set', a.key, `follow_run=${JSON.stringify(run)}`);
     out.push(`${a.key} follow steps: ${a.report} started (pid ${run.pid}) for ${a.steps.length} step(s), and a follow-step checker starts once it has ended; its output is ${run.out}`);
   },
+  read: (a) => followRead(CTX, a),
   'report-ended': (a) => {
-    const why = reportFault(a.run, STATE);
+    const why = endedFault(a.run);
     if (!why) FOLLOW_HANDLERS.start({ ...a, steps: a.run.steps, ran: a.run });
     else if (DRY) out.push(`${a.key} follow steps (dry run): would record its steps as not checked: ${why}`);
     else recordFollow(a, uncheckedReport(a.run, why));
@@ -8635,10 +8641,8 @@ function followOut(qx) { return new Map(Object.values(qx.tickets).map((t) => [t.
 function followSnapshot() {
   const qx = queue();
   return {
-    tickets: qx.tickets, now: Date.now(), labels: E.personStepLabels(), out: followOut(qx), sessions: sessionsOn(headlessPerm),
-    // Each gate a ticket's runnable steps wait on (production's never runs), as needs-you judges it.
-    held: new Set(Object.values(qx.tickets).filter((t) => followOnPending(t) && outAt(qx, t)).flatMap((t) => ['merge', 'main']
-      .filter((g) => t.follow_on.some((s) => (s.after ?? 'merge') === g && followGateHeld(E.repoSlug(), qx, t, s))).map((g) => `${t.key}:${g}`))),
+    tickets: qx.tickets, now: Date.now(), labels: E.personStepLabels(), out: followOut(qx), sessions: sessionsOn(headlessPerm), reads: readRow,
+    ...gatesHeld(Object.values(qx.tickets).filter((t) => followOnPending(t) && outAt(qx, t)), (t, s) => followGate(E.repoSlug(), qx, t, s)),
   };
 }
 // First the conditions steps wait on (pass/follow-waits.mjs), so one that holds makes its step due below.

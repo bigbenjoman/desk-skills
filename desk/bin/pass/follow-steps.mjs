@@ -3,13 +3,14 @@
 // finished checker is read, and whose has run too long. Pure: it reads only the snapshot it is given.
 //
 // A ticket's steps are owed a run once its code is out (needs-you.mjs outAt: merged, or promoted for a
-// batch child), each step's own gate holds (needs-you.mjs followGateHeld: an `after: main` step once the
+// batch child), each step's own gate holds (needs-you.mjs followGate: an `after: main` step once the
 // default branch has its merge), the step is due (follow-steps.mjs followDelayMs after the code went
 // out), any condition it waits on has held (follow-waits.mjs) and the pass has made its review's
 // post-merge criteria into steps. A step a checker found pending is checked again while followRetrying.
 // One run per ticket at a time: a checker for every step it owes that names no desk report, then, for
-// those that name one, the report itself and a checker once it has ended. The run's record (follow_run,
-// with `report` where it is a report) stays on the ticket until a pass reads how it ended.
+// those that name one, the report itself and a checker once it has ended, then the same for those that name a
+// §4 Live reads entry (pass/follow-read.mjs). The run's record (follow_run,
+// with `report` where it is a report or a live read) stays on the ticket until a pass reads how it ended.
 //
 // A step marked as needing a desk session is started by pass/follow-session.mjs, once the tickets have
 // had their slots; its run is stopped and read here as a checker's is.
@@ -19,20 +20,26 @@
 //   tickets   the queue's tickets, by key
 //   labels    the repo's §4 Person-step labels, lowercased
 //   out       a Map of the keys whose code is out, to when it went out, in ms
-//   held      a Set of `<key>:<gate>` for each gate (merge, main) that holds for the ticket's steps
+//   held      a Set of `<key>:<gate>` for each gate that holds for the ticket's steps (production's only for
+//             a step naming a live read, the one kind desk checks there)
+//   reads     the repo's §4 Live reads row (config-schema.mjs parseLiveReads)
+//   unlive    a Set of the keys whose production gate was taken as held without production being read
 //   alive     a Set of the keys whose follow_run process is still running
 //   now       the time, in ms
+import { readEntry } from '../follow-reads.mjs';
 import { followOnPending, postMergeOwed, sameStep } from '../harvest.mjs';
 import { owedSteps, checkOf, followKind, followDue, followRetrying, followLimit, reportOf, settled, waitsLong, FOLLOW_REPORT_MS } from '../follow-steps.mjs';
 
 const ready = (s, t) => followOnPending(t) && !postMergeOwed(t) && s.out.has(t.key);
-export const owedOf = (s, t) => (ready(s, t) ? owedSteps(t, s.labels, { now: s.now, out: s.out.get(t.key), sessions: !!s.sessions }).filter((x) => s.held.has(`${t.key}:${x.after ?? 'merge'}`)) : []);
+export const kindIn = (s, x) => followKind(x, s.labels, { sessions: !!s.sessions, reads: s.reads });
+export const owedOf = (s, t) => (ready(s, t) ? owedSteps(t, s.labels, { now: s.now, out: s.out.get(t.key), sessions: !!s.sessions, reads: s.reads }).filter((x) => s.held.has(`${t.key}:${x.after ?? 'merge'}`)) : []);
 
 // -> actions, in ticket order:
 //   { type: 'harvest', key, run }          read the ended checker's output, record it and clear follow_run
 //   { type: 'stop', key, run }             stop a checker or session past followLimit; the next pass reads it
 //   { type: 'start', key, steps }          start a checker for these steps
 //   { type: 'report', key, steps, report } run the desk report these steps name
+//   { type: 'read', key, steps, entry, unlive }  run the live read these steps name; it ends as a report does
 //   { type: 'report-ended', key, run }     start a checker for run.steps on what the report printed
 //   { type: 'report-stop', key, run }      stop a report past FOLLOW_REPORT_MS and record its steps
 //   { type: 'report-drop', key, run }      stop a report whose steps were settled meanwhile
@@ -51,11 +58,17 @@ export function decideFollowSteps(s) {
       else if (s.now - Date.parse(run.started) > followLimit(run)) out.push({ type: 'stop', key: t.key, run });
       continue;
     }
-    const steps = owedOf(s, t).filter((x) => followKind(x, s.labels, { sessions: !!s.sessions }) !== 'session');
+    const owed = owedOf(s, t).map((x) => ({ x, kind: kindIn(s, x) }));
+    const steps = owed.filter((o) => o.kind === 'runnable').map((o) => o.x);
+    const reads = owed.filter((o) => o.kind === 'read').map((o) => o.x);
     const plain = steps.filter((x) => !reportOf(x));
     const report = steps.length && !plain.length ? reportOf(steps[0]) : null;
     if (plain.length) out.push({ type: 'start', key: t.key, steps: plain });
     else if (report) out.push({ type: 'report', key: t.key, steps: steps.filter((x) => reportOf(x) === report), report });
+    else if (reads.length) {
+      const entry = readEntry(reads[0], s.reads);
+      out.push({ type: 'read', key: t.key, steps: reads.filter((x) => readEntry(x, s.reads) === entry), entry, unlive: !!s.unlive?.has(t.key) });
+    }
   }
   return out;
 }
@@ -65,5 +78,5 @@ export function decideFollowSteps(s) {
 // comes back to it. A step not due yet, or one that waitsLong until its next check, does
 // not: the supervisor wakes an idle batch once it is (followDueSince).
 export const followAwaits = (s) => Object.values(s.tickets).some((t) => t.follow_run || owedOf(s, t).length
-  || (ready(s, t) && t.follow_on.some((x) => followKind(x, s.labels, { sessions: !!s.sessions }) === 'runnable' && checkOf(t, x)?.result === 'pending' && !waitsLong(checkOf(t, x))
+  || (ready(s, t) && t.follow_on.some((x) => kindIn(s, x) === 'runnable' && checkOf(t, x)?.result === 'pending' && !waitsLong(checkOf(t, x))
     && followDue(x, s.out.get(t.key), s.now) && followRetrying(t, x, s.out.get(t.key), s.now))));

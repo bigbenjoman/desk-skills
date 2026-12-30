@@ -105,17 +105,19 @@ export const MAX_BYTES = 1024 * 1024;
 // The read of entry `name` recorded for ticket `key` at `head`, or null when none was started there:
 // { state: 'running', command, base } or { state: 'done', command, base, code (a number, or null when
 // it stopped without writing one), error (its last line on stderr, else on stdout), out (its stdout's
-// path), bytes (its stdout's size) }, where base is the commit of the checkout it ran in.
+// path), bytes (its stdout's size) }, where base is the commit of the checkout it ran in, each with its
+// process's `pid` and when it `started`. For a follow step's read, `head` is the day (pass/follow-read.mjs).
 export function readRecord(dir, key, head, name) {
   if (!head) return null;
   const r = detachedRecord(dir, stem(key, head, name));
   if (!r) return null;
-  if (r.state === 'running') return { state: 'running', command: r.rec.command, base: r.rec.base };
+  const { command, base, pid, started } = r.rec;
+  if (r.state === 'running') return { state: 'running', command, base, pid, started };
   const out = file(dir, key, head, name, 'out');
   const error = cutText(lastLine(file(dir, key, head, name, 'err')) || lastLine(out), 300);
   let bytes = 0;
   try { bytes = statSync(out).size; } catch { bytes = 0; }
-  return { state: 'done', command: r.rec.command, base: r.rec.base, code: r.code, error, out, bytes };
+  return { state: 'done', command, base, pid, started, code: r.code, error, out, bytes };
 }
 
 // Whether any read recorded in dir is still running: the checkout it runs in is not to be moved.
