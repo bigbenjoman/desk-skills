@@ -868,7 +868,7 @@ export function putOffAsks(state, now = Date.now()) {
     .filter(({ a, e }) => e?.deadline && !e.dismissed && !expired(e, now) && String(e.inputs?.need ?? '').includes(a.text))
     .sort((x, y) => Date.parse(x.e.deadline) - Date.parse(y.e.deadline));
   // Of several put off about one ticket, the last to end is named.
-  for (const { a, e } of held) for (const key of a.until) out.set(key, `put off until ${e.deadline.slice(0, 10)} by not-now on needs-you ask:${a.id}`);
+  for (const { a, e } of held) for (const key of a.until) out.set(key, `put off until ${new Date(e.deadline).toISOString().split('T')[0]} by not-now on needs-you ask:${a.id}`);
   return out;
 }
 
