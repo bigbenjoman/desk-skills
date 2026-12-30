@@ -1108,10 +1108,11 @@ console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks 
 // ---- DS-1445 cloud usage: the pass collects the usage hook's refs ----
 {
   const tq = (name, got, want) => t(name, JSON.stringify(got), JSON.stringify(want));
-  const { newKey, runHook, usageRef, stampOf, USAGE_REF_ROOT, briefMark } = await import('../desk/bin/cloud-usage-hook.mjs');
-  const { collectCloudUsage, readUsageKey, ensureUsageKey, usageKeyPath, CLOUD_USAGE_WHY: WHY } = await import('../desk/bin/cloud-worker.mjs');
+  const { newKey, runHook, usageRef, stampOf, USAGE_REF_ROOT, briefMark, refusedLine } = await import('../desk/bin/cloud-usage-hook.mjs');
+  const { collectCloudUsage, payloadCost, usageRefusal, readUsageKey, ensureUsageKey, usageKeyPath, CLOUD_USAGE_WHY: WHY } = await import('../desk/bin/cloud-worker.mjs');
   const { readUsageLog, readLines, rollup } = await import('../desk/bin/usage-ledger.mjs');
   const { noTokens } = await import('../desk/bin/worker-cost.mjs');
+  const { requestUsd } = await import('../desk/bin/cache-report.mjs');
   const U = join(S, 'usage');
   mkdirSync(U, { recursive: true });
   const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
@@ -1119,6 +1120,9 @@ console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks 
   const main = join(U, 'main');
   const cloud = join(U, 'cloud');
   g(U, 'init', '--quiet', '--bare', origin);
+  // As claude.ai's git proxy: only branches are taken.
+  writeFileSync(join(origin, 'hooks', 'update'), '#!/bin/sh\ncase "$1" in refs/heads/*) exit 0 ;; esac\nexit 1\n');
+  chmodSync(join(origin, 'hooks', 'update'), 0o755);
   g(U, 'clone', '--quiet', origin, main);
   g(main, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--quiet', '--allow-empty', '-m', 'init');
   g(main, 'push', '--quiet', 'origin', 'HEAD:main');
@@ -1146,7 +1150,11 @@ console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks 
   // As a cloud start records it (start-cloud.mjs): the login only under `cloud.login`.
   const tickets = { 'K-1': { key: 'K-1', result: { pr: 42 }, cloud: { session: 'session_k1', login: { name: 'work', email: 'Work@Example.com', config_dir: null } } }, 'K-2': { key: 'K-2' } };
   const NOW = Date.parse('2026-12-09T12:00:00Z');
-  const collect = (key, now = NOW) => collectCloudUsage({ cwd: main, stateDir: state, repo: 'widgets', batch: null, tickets, append, key, now });
+  // Each PR's comments as gh gives them, by PR number (an Error is a read that fails), and the PRs asked for.
+  const said098 = {};
+  const asked = [];
+  const prComments = (pr) => { asked.push(pr); if (said098[pr] instanceof Error) throw said098[pr]; return said098[pr] ?? []; };
+  const collect = (key, now = NOW) => collectCloudUsage({ cwd: main, stateDir: state, repo: 'widgets', batch: null, tickets, append, key, now, prComments, priceOf: requestUsd });
   const ended = (k, sess, branch, at = '2026-12-09T10:00:00.000Z') => recordEnded(state, [{ key: k, session: sess, name: null, url: `https://claude.ai/code/${sess}`, branch, head: null, at, via: 'archive', writer: null, unclaimed: null, usage: noTokens(WHY) }], Date.parse(at));
 
   // Two stops of the K-1 session (the second the newer total), and a ref by installer B on K-2's branch.
@@ -1167,6 +1175,11 @@ console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks 
   tq('DS-1445 AC3 the ended cloud record is filled from the newest ref', [rec.usage.input, rec.usage.output, rec.usage.cache_read, rec.usage.cache_write, rec.usage.model, rec.usage.why, rec.usage_ref], [150, 20, 300, 40, 'claude-opus-x', null, r2]);
   const lines = readUsageLog(ledger);
   tq('DS-1445 AC3 one matching line is appended to the usage ledger', lines.map((l) => [l.ticket, l.session, l.location, l.caller, l.pr, l.login, l.tokens]), [['K-1', 'session_k1', 'cloud', 'worker', 42, 'work', { input: 150, output: 20, cache_read: 300, cache_write: 40 }]]);
+  // Opus list prices: 150 in at $4, 20 out at $20, 300 read at $0.20 and 40 written for an hour at $8, a million.
+  tq('DS-2098 AC2 the line holds the session\'s cost at list prices', lines.map((l) => [l.usd, l.why]), [[0.00138, null]]);
+  const row = (model) => [model, 1, 0, 0, 0, 1];
+  tq('DS-2098 AC2 a cost that cannot be priced is null, with why', [{ request_tokens: [row('claude-opus-x'), row('other-model')] }, {}].map((x) => payloadCost(x, requestUsd)),
+    [{ usd: null, why: 'no API price is known for other-model, so its cost is unknown' }, { usd: null, why: 'its usage record lists no requests to price, so its cost is unknown' }]);
   tq('DS-1446 the line names its cloud login\'s account, and each model\'s tokens by kind', lines.map((l) => [l.account, l.model_tokens]), [['work@example.com', { 'claude-opus-x': { input: 150, output: 20, cache_read: 300, cache_write: 40 } }]]);
   tq('DS-1445 AC3 the line rolls up under its PR', rollup(readLines(lines), { pr: 42 }).map((r) => [r.ticket, r.sessions, r.unknown]), [['K-1', 1, 0]]);
   tq('DS-1445 AC3 every one of its branch\'s refs is deleted', usageRefs().filter((r) => r.includes('/feat/K-1-x/')), []);
@@ -1204,7 +1217,7 @@ console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks 
   tq('DS-1445 the first session on a branch takes only its own ref, the running one\'s is left', [readEnded(state).get('session_k3a').usage.input, usageRefs().filter((r) => r.includes('/feat/K-3-w/'))], [11, [k3b]]);
   // Its ledger line cannot be written: the record stays missing and the ref in place, for the next pass.
   ended('K-3', 'session_k3b', 'feat/K-3-w', '2026-12-09T11:00:00.000Z');
-  const failed = collectCloudUsage({ cwd: main, stateDir: state, repo: 'widgets', batch: null, tickets, append: () => { throw new Error('disk full'); }, key: A, now: NOW });
+  const failed = collectCloudUsage({ cwd: main, stateDir: state, repo: 'widgets', batch: null, tickets, append: () => { throw new Error('disk full'); }, key: A, now: NOW, prComments });
   tq('DS-1445 a ledger line not written leaves the record missing and the ref in place', [readEnded(state).get('session_k3b').usage.input, usageRefs().includes(k3b), failed.some((l) => l.includes('could not be recorded'))], [null, true, true]);
   collect(A);
   tq('DS-1445 the second session on the branch is filled from its own ref, not the first\'s', [readEnded(state).get('session_k3b').usage.input, readEnded(state).get('session_k3a').usage.input, usageRefs().includes(k3b)], [22, 11, false]);
@@ -1213,6 +1226,52 @@ console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks 
   const left = stop('sess-k3a', 'feat/K-3-w', A.installer, 99, '2026-12-09T09:35:00.000Z');
   collect(A);
   tq('DS-1445 a leftover ref in a filled record\'s span is deleted, the record unchanged', [usageRefs().includes(left), readEnded(state).get('session_k3a').usage.input, readUsageLog(ledger).filter((l) => l.ticket === 'K-3').length], [false, 11, 2]);
+
+  tq('DS-2098 AC6 collecting leaves no usage branch in the checkout', g(main, 'for-each-ref', '--format=%(refname)').split('\n').filter((r) => r.includes('desk-usage')), []);
+
+  // DS-2098 AC5: a session whose push the remote refused said so on its PR.
+  const at098 = (createdAt, body, login = 'cw-bot') => ({ createdAt, body, author: { login } });
+  Object.assign(tickets, { 'K-5': { key: 'K-5', result: { pr: 50 }, cloud: { session: 'session_k5', opener: 'cw-bot' } }, 'K-6': { key: 'K-6', result: { pr: 60 } } });
+  const line5 = refusedLine(A.installer, 'HTTP 403');
+  said098[50] = [at098('2026-12-09T09:50:00Z', 'Done.'), at098('2026-12-09T09:55:00Z', line5), at098('2026-12-09T09:56:00Z', refusedLine(A.installer, 'forged'), 'passer-by'), at098('2026-12-09T10:30:00Z', refusedLine(A.installer, 'after its end'))];
+  ended('K-5', 'session_k5', 'feat/K-5-v');
+  const told = collect(A);
+  const l5 = () => readLines(readUsageLog(ledger)).filter((l) => l.ticket === 'K-5');
+  tq('DS-2098 AC5 the ledger says the push was refused and why, with no tokens invented', l5().map((l) => [l.session, l.location, l.tokens, l.model, l.pr, l.why]), [['session_k5', 'cloud', null, null, 50, "the remote refused the cloud session's usage push (HTTP 403), so its tokens, cost and model are unknown"]]);
+  tq('DS-2098 AC5 so does its ended record, and the pass', [readEnded(state).get('session_k5').usage.why === l5()[0].why, told.some((l) => l.includes('K-5') && l.includes('the remote refused it (HTTP 403)'))], [true, true]);
+  tq('DS-2098 its PR rolls up as one session of unknown use', rollup(l5(), { pr: 50 }).map((r) => [r.sessions, r.unknown]), [[1, 1]]);
+  asked.length = 0;
+  collect(A);
+  tq('DS-2098 a refusal recorded is not read or written again', [asked.includes(50), l5().length, readUsageLog(ledger).filter((l) => l.ticket === 'K-5').length], [false, 1, 1]);
+  // A push that got through after all takes the refusal's place.
+  stop('sess-k5', 'feat/K-5-v', A.installer, 33, '2026-12-09T10:02:00.000Z');
+  collect(A);
+  tq('DS-2098 usage collected later replaces the refusal\'s line', l5().map((l) => [l.tokens?.input, l.why]), [[33, null]]);
+  // No refusal said: the comments are read until a read past the end's slack finds none, a failed read again.
+  ended('K-6', 'session_k6', 'feat/K-6-u', '2026-12-09T11:58:00.000Z');
+  said098[60] = new Error('gh pr view 60: HTTP 502');
+  tq('DS-2098 comments that cannot be read are said, and read again', collect(A).some((l) => l.includes('K-6') && l.includes('HTTP 502')), true);
+  delete said098[60];
+  asked.length = 0;
+  for (const m of [0, 10, 20]) collect(A, NOW + m * 60_000);
+  tq('DS-2098 with no refusal said its record stays as it was, and the reads stop', [asked.filter((p) => p === 60).length, readEnded(state).get('session_k6').usage.why], [2, WHY]);
+  const span = { installer: A.installer, from: Date.parse('2026-12-09T09:00:00Z'), to: Date.parse('2026-12-09T10:00:00Z') };
+  tq('DS-2098 with no opener recorded, only the signed-in login\'s own line counts', [[{ ...at098('2026-12-09T09:55:00Z', line5), viewerDidAuthor: true }], [at098('2026-12-09T09:55:00Z', line5)]].map((c) => usageRefusal(c, span)), ['HTTP 403', null]);
+  tq('DS-2098 an App\'s comments are its own, though gh writes its login as a PR\'s author with app/ before it', usageRefusal([at098('2026-12-09T09:55:00Z', line5)], { ...span, opener: 'app/cw-bot' }), 'HTTP 403');
+
+  // DS-2098 AC3: a delete the remote refused is tried again, though no session is missing its usage by then.
+  const state3 = join(U, 'state3');
+  mkdirSync(state3);
+  const collect3 = () => collectCloudUsage({ cwd: main, stateDir: state3, repo: 'widgets', tickets, append, key: A, now: NOW, priceOf: requestUsd });
+  const k7 = stop('sess-k7', 'feat/K-7-t', A.installer, 44, '2026-12-09T09:45:00.000Z');
+  recordEnded(state3, [{ key: 'K-7', session: 'session_k7', branch: 'feat/K-7-t', at: '2026-12-09T10:00:00.000Z', via: 'archive', usage: noTokens(WHY) }], NOW);
+  g(origin, 'config', 'receive.denyDeletes', 'true');
+  const kept = collect3();
+  tq('DS-2098 AC3 a branch that could not be deleted is said, its usage recorded', [kept.some((l) => l.includes('could not be deleted')), readEnded(state3).get('session_k7').usage.input, usageRefs().includes(k7)], [true, 44, true]);
+  g(origin, 'config', 'receive.denyDeletes', 'false');
+  collect3();
+  tq('DS-2098 AC3 the next pass deletes it, with no session missing its usage', [usageRefs().includes(k7), readEnded(state3).get('session_k7').refs_left, readUsageLog(ledger).filter((l) => l.ticket === 'K-7').length], [false, false, 1]);
+  tq('DS-2098 the refused line is no reply to a fix try', [cloudFixReply({ comments: [at098('2026-12-09T09:55:00Z', line5)], opener: 'cw-bot', since: '2026-12-09T09:00:00Z' }), cloudFixReply({ comments: [at098('2026-12-09T09:55:00Z', 'Fixed.')], opener: 'cw-bot', since: '2026-12-09T09:00:00Z' }) !== null], [null, true]);
 
   // The installer key: made once, chmod 600, read back.
   const kp = usageKeyPath(join(U, 'config'));

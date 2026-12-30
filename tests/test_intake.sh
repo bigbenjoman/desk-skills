@@ -75,6 +75,7 @@ echo "\$*" >> "$T/jira.calls"
 [ "\$1" = create ] && [ -f "$T/create.recordfails" ] && { echo "created E-11"; echo "desk-jira: E-11 now has customfield_10207=P0, but recording the decision on the ticket failed: comment it by hand" >&2; exit 1; }
 [ "\$1" = create ] && { echo "created E-11"; exit 0; }
 [ "\$1" = get ] && [ -f "$T/get/\$2.json" ] && { cat "$T/get/\$2.json"; exit 0; }
+[ "\$1" = api ] && [ -f "$T/get/links" ] && { echo '[]'; exit 0; }
 [ "\$1" = edit ] && [ -f "$T/edit.fails" ] && { echo "desk-jira: HTTP 400 from Jira" >&2; exit 1; }
 [ "\$1" = edit ] && { k="\$2"; shift 2; for a in "\$@"; do f="\${a%%=*}"; v="\${a#*=}"; case "\$v" in @*) inside=; [ -n "\${DESK_STATE:-}" ] && case "\${v#@}" in "\$DESK_STATE"/*) inside=1 ;; esac; [ -n "\$inside" ] || { echo "desk-jira: refusing to send \${v#@}: not inside the repo, \$DESK_STATE or a temp directory" >&2; exit 1; }; jq --arg f "\$f" --rawfile v "\${v#@}" '.fields[\$f] = \$v' "$T/get/\$k.json" ;; *) jq --arg f "\$f" --arg v "\$v" '.fields[\$f] = {value: \$v}' "$T/get/\$k.json" ;; esac > "$T/get/\$k.tmp" && mv "$T/get/\$k.tmp" "$T/get/\$k.json"; done; echo "updated \$k - read back:"; for a in "\$@"; do f="\${a%%=*}"; echo "  \$f: \$(jq -r --arg f "\$f" '.fields[\$f] | if type == "object" then .value else . end' "$T/get/\$k.json")"; done; exit 0; }
 [ "\$1" = lint ] && { if [ -f "$T/lint/\$2.json" ]; then cat "$T/lint/\$2.json"; exit 1; fi; echo '[]'; exit 0; }
@@ -222,6 +223,11 @@ steprow(){ printf '\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Person-step 
 design(){ printf '"design":{"ref":"origin/main","canvases":[{"url":"%s","saved":null,"snapshot":%s}],"figma":false}' "$1" "$2"; }
 # DS-1967: ticket $1 as a queue keeps it once another ticket's PR closed it.
 byother(){ printf '{"key":"%s","state":"done","added_at":"2026-01-01T00:00:00Z","merged_at":"2026-01-02T00:00:00Z","done_by":{"pr":41,"why":"x"}}' "$1"; }
+# DS-2104: tickets are read from Jira ($T/get/<KEY>.json, none with a web link), the config as it was kept
+# in $T/config.before; approves <KEY> <Decisions line>: a Jira ticket whose Decisions hold that line.
+jira_keys(){ mkdir -p "$T/get"; touch "$T/get/links"; cp "$T/cfg/repos/acme__widgets/config.md" "$T/config.before"
+  printf '\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Ticket key pattern | `[A-Z][A-Z0-9]*-[0-9]+` |\n' >> "$T/cfg/repos/acme__widgets/config.md"; }
+approves(){ printf '{"key":"%s","fields":{"summary":"a flaky test","description":"h2. Outcome\\nIt passes.\\n\\nh2. Decisions\\n* %s\\n","status":{"name":"To Do","statusCategory":{"key":"new"}}}}\n' "$1" "$2" > "$T/get/$1.json"; }
 # DS-209: a ticket's intake.json entry as `<outcome> <expedited> <summary>`.
 expd(){ jq -r --arg k "$1" '.tickets[$k] | "\(.outcome) \(.expedited // "-") \(.summary // "-")"' "$T/state/intake.json"; }
 # What the fake triage prints at the usage limit: copied to $T/recs/<KEY>.limit (or .batchlimit) to stop
@@ -615,8 +621,38 @@ rm -f "$T/get/DB-"* "${DESK_QUEUE%.json}.archive.json"; cp "$T/config.before" "$
 running_batch; rec H-1 A; out=$(admit H-1 --by ben)
 rec H-2 A '"unknowns":["which tier?"]'; rec H-3 C
 out=$(admit H-2 H-3); rc=$?
-check "admit: a ticket failing a check is refused to the person with why, exit 11" '[ $rc -eq 11 ] && grep -q "^not admitted H-2: open question(s): which tier?$" <<< "$out" && grep -q "^not admitted H-3: lane C: needs a plan$" <<< "$out"'
+check "admit: a ticket failing a check is refused to the person with why, exit 11" '[ $rc -eq 11 ] && grep -q "^not admitted H-2: open question(s): which tier?$" <<< "$out" && grep -q "^not admitted H-3: lane C: needs a plan — " <<< "$out"'
+check "DS-2104 AC4: a lane C refusal names the flag that admits one the person approved" 'grep -q "^not admitted H-3: .*admit it with --approved-lane-c --by <who>$" <<< "$out" && [ "$(qget tickets.H-3)" = undefined ]'
 check "admit: a refused ticket is not queued or handed to the digest" '[ "$(qget tickets.H-2)" = undefined ] && [ "$(handed H-2)" = none ]'
+
+# DS-2104: a lane C ticket the person approved, in its Decisions, joins for a debugging worker. AL-1 holds
+# the approval, AL-2 a dated line that is none, AL-3 cannot be read; AL-4 and AL-5 are lane D, the second
+# with its canvas snapshotted, and both hold an approval; AL-6 is lane A.
+jira_keys
+approves AL-1 "2026-12-29 Ben: Approved to run in the batch as lane C."
+approves AL-2 "2026-12-29 Ben: an approved lane C worker may spend up to 40 USD a session."
+for k in AL-4 AL-5 AL-6; do approves "$k" "2026-12-29 Ben: Approved to run in the batch as lane C."; done
+touch "$T/get/AL-3.fails"
+rec AL-1 C; rec AL-2 C; rec AL-3 C; rec AL-4 D "$(design https://claude.ai/design/p/one null)"; rec AL-5 D "$(design https://claude.ai/design/p/two '"/snap/two"')"; rec AL-6 A
+n=$(count "$T/triage.calls"); out=$(admit AL-1 --approved-lane-c); rc=$?
+check "DS-2104 the flag wants --by, naming who approved it, before anything is triaged" '[ $rc -eq 11 ] && grep -q -- "--approved-lane-c wants --by <who>" <<< "$out" && [ "$(count "$T/triage.calls")" = "$n" ]'
+out=$(admit AL-1 --by ben --approved-lane-c); rc=$?
+check "DS-2104 AC1: an approved lane C ticket joins the batch, ready for a worker" \
+  '[ $rc -eq 0 ] && [ "$(qget tickets.AL-1.state)" = triaged ] && grep -q "^admitted AL-1 by ben into batch b1 (lane C, size S), approved for a debugging worker with a \$40 cap$" <<< "$out"'
+check "DS-2104 AC1: its row holds the approval, and runs as lane B" \
+  '[ "$(qget tickets.AL-1.lane) $(qget tickets.AL-1.approved_lane_c.by)" = "B ben" ] && [ "$(qget tickets.AL-1.approved_lane_c.line)" = "2026-12-29 Ben: Approved to run in the batch as lane C." ]'
+out=$(admit AL-2 AL-3 --by ben --approved-lane-c); rc=$?
+check "DS-2104 AC5: one with no dated approval is refused, saying the line is missing" \
+  '[ $rc -eq 11 ] && grep -q "^not admitted AL-2: lane C: needs a plan — its approval line is missing: " <<< "$out" && [ "$(qget tickets.AL-2)" = undefined ]'
+check "DS-2104 AC5: one that cannot be read is refused as unread, not as missing its line" \
+  'grep -q "^not admitted AL-3: .*the ticket could not be read for it" <<< "$out" && ! grep -q "AL-3: .*line is missing" <<< "$out" && [ "$(qget tickets.AL-3)" = undefined ]'
+out=$(admit AL-4 AL-5 AL-6 --by ben --approved-lane-c); rc=$?
+check "DS-2104 AC7: a lane D ticket is refused with the flag, its canvas saved or not" \
+  '[ $rc -eq 11 ] && [ "$(grep -c "^not admitted AL-[45]: .*this one is lane D: admit it without the flag" <<< "$out")" = 2 ] && [ "$(qget tickets.AL-4) $(qget tickets.AL-5)" = "undefined undefined" ]'
+check "DS-2104 a lane A ticket in the same call joins as it would without the flag" \
+  'grep -q "^admitted AL-6 by ben into batch b1 (lane A, size S)$" <<< "$out" && [ "$(qget tickets.AL-6.approved_lane_c)" = undefined ]'
+rm -f "$T/get/AL-"* "$T/get/links"; cp "$T/config.before" "$T/cfg/repos/acme__widgets/config.md"
+running_batch; out=$(admit H-1 --by ben)
 
 # --until-release admits a graph with every check as usual, held until each ticket's own release.
 rec UR-1 A; rec UR-2 A '"blockers":[{"key":"UR-1","category":"new"},{"key":"UR-9","category":"new"}]'
@@ -636,7 +672,7 @@ out=$(admit H-1 --until-release)
 check "DS-1865 a ticket already in the batch with no such hold is named as not held" '[ "$(qget tickets.H-1.state)" = triaged ] && grep -q "^H-1 is already in batch b1 (triaged), and is not held until a release" <<< "$out"'
 rec UR-3 C; rec UR-4 A '"type":"Epic","branch":"feat/UR-4"'
 out=$(admit UR-3 UR-4 --until-release); rc=$?
-check "DS-1865 refusal: a lane C ticket is refused on hold as it is without one" '[ $rc -eq 11 ] && grep -q "^not admitted UR-3: lane C: needs a plan$" <<< "$out" && [ "$(qget tickets.UR-3)" = undefined ]'
+check "DS-1865 refusal: a lane C ticket is refused on hold as it is without one" '[ $rc -eq 11 ] && grep -q "^not admitted UR-3: lane C: needs a plan — .*--approved-lane-c" <<< "$out" && [ "$(qget tickets.UR-3)" = undefined ]'
 check "DS-1865 AC1 refusal: an epic is refused, so no feature batch starts and no plan is drafted" \
   'grep -q "^not admitted UR-4: an epic: admitting it starts its feature batch and drafts its plan" <<< "$out" && ! grep -q "started feature batch" <<< "$out" && [ "$(qget tickets.UR-4)" = undefined ]'
 
@@ -1046,6 +1082,14 @@ check "DS-569: admit --into joins the named live batch, wherever the ticket's re
   '[ $rc -eq 0 ] && [ "$(qget tickets.Z-9)" = undefined ] && [ "$(nget tickets.Z-9.admitted_by)" = pass ] && grep -q "^admitted Z-9 by pass into feature batch X-1 (lane A, size S)" <<< "$out"'
 check "DS-1136: admit --into triages its rules on the named batch's base, not the standing base, freeing no open blocker (only --base does)" \
   'grep -E "^Z-9 standing base=[^ ]+ free=0$" "$T/triage.base" | grep -qv "base=none"'
+# DS-2104: an approved lane C ticket joining another batch takes its approval there; one without it does not join.
+jira_keys; approves Z-20 "2026-12-29 Ben: Approved to run in the batch as lane C."; approves Z-21 "2026-12-29 Ben: keep the old name"
+rec Z-20 C; rec Z-21 C
+out=$(admit Z-20 Z-21 --by ben --into X-1 --approved-lane-c); rc=$?
+check "DS-2104 AC1: an approved lane C ticket joins a feature batch with its approval" \
+  '[ "$(nget tickets.Z-20.lane) $(nget tickets.Z-20.approved_lane_c.by)" = "B ben" ] && grep -q "^admitted Z-20 by ben into feature batch X-1 (lane C, size S), approved for a debugging worker" <<< "$out"'
+check "DS-2104 AC5: one with no approval line does not" '[ $rc -eq 11 ] && [ "$(nget tickets.Z-21)" = undefined ] && grep -q "^not admitted Z-21: .*its approval line is missing" <<< "$out"'
+rm -f "$T/get/Z-2"* "$T/get/links"; cp "$T/config.before" "$T/cfg/repos/acme__widgets/config.md"
 # A rule hold read on the standing base would refuse ZD-1 before it joins: --into reads its blocker's
 # landing on X-1's base (feat/X-1 here), where it has landed, so the ticket is placed there, not held.
 node -e 'const f=require("fs"),p=process.argv[1],q=JSON.parse(f.readFileSync(p,"utf8")); q.base="feat/X-1"; f.writeFileSync(p,JSON.stringify(q))' "$NQ"
@@ -1357,6 +1401,10 @@ check "DS-947 AC2 before the base syncs main the blocker has not landed on it" '
 git -C "$T/repo" push -q origin "$SQSHA:refs/heads/feat/b"
 check "DS-947 AC2 once the base holds the promotion it has" '[ "$(landedvia L-3)" = true ]'
 git -C "$T/repo" push -q origin --delete feat/b
+# DS-2029: the commit a ticket's last merged PR reached main as: L-3's squash promotion, L-5's own merge
+# commit, none for L-9, which no PR names, and unknown for L-1, whose branch no promotion here took on.
+last_merge(){ (cd "$T/repo" && node -e 'const a = process.argv.slice(1); import(a.pop()).then((m) => console.log(a.map((k) => String(m.lastMergeOf(k))).join()))' "$@" "$T/bin/intake.mjs"); }
+check "DS-2029 the commit that put a ticket's fix on main is its promotion's where its own never got there" '[ "$(last_merge L-3 L-5 L-9 L-1)" = "$SQSHA,$L5SHA,null,undefined" ]'
 # DS-1107: blockers read by git against a feature base, feat/x, cut from main. H-1's PR merged into
 # feat/x; H-2's merged into main after feat/x was cut; H-3 has no PR; H-4's merged into epic/H4, and
 # its change was squashed onto feat/x by hand, so feat/x holds it with no ancestry; H-5's PR is open.
@@ -2258,7 +2306,8 @@ kill -0 "$pid" 2>/dev/null; running=$?
 sofar=$(sed -E 's/\([0-9]+s\)$/(t)/' "$T/admit.out")
 release SL-2; wait "$pid"; rc=$?
 out=$(sed -E 's/\([0-9]+s\)$/(t)/' "$T/admit.out")
-check "DS-507 AC2: each line is printed in order while the run is still going" '[ "$running" -eq 0 ] && [ "$sofar" = "$(printf "%s\n" "triage: started SL-1 (1/4 running)" "triage: started SL-2 (2/4 running)" "triage: done SL-1 lane A (t)" "triage: SL-1 made 0 model calls" "admitted SL-1 by ben into batch b1 (lane A, size S)" "triage: started SL-3 (2/4 running)" "triage: done SL-3 lane A (t)" "triage: SL-3 made 0 model calls" "waiting: SL-3 for blocker SL-2" "triage: started SL-4 (2/4 running)" "triage: done SL-4 lane C (t)" "triage: SL-4 made 0 model calls" "not admitted SL-4: lane C: needs a plan")" ]'
+how_c='once the person approves working it in the batch, record that in its Decisions ("* <yyyy-mm-dd> <who>: Approved to run in the batch as lane C.") and admit it with --approved-lane-c --by <who>'
+check "DS-507 AC2: each line is printed in order while the run is still going" '[ "$running" -eq 0 ] && [ "$sofar" = "$(printf "%s\n" "triage: started SL-1 (1/4 running)" "triage: started SL-2 (2/4 running)" "triage: done SL-1 lane A (t)" "triage: SL-1 made 0 model calls" "admitted SL-1 by ben into batch b1 (lane A, size S)" "triage: started SL-3 (2/4 running)" "triage: done SL-3 lane A (t)" "triage: SL-3 made 0 model calls" "waiting: SL-3 for blocker SL-2" "triage: started SL-4 (2/4 running)" "triage: done SL-4 lane C (t)" "triage: SL-4 made 0 model calls" "not admitted SL-4: lane C: needs a plan — $how_c")" ]'
 check "DS-507 AC2: the rest follows when the blocker ends, a final summary last, and nothing is printed twice" '[ $rc -eq 11 ] && [ "$out" = "$(printf "%s\n" "$sofar" "triage: done SL-2 lane A (t)" "triage: SL-2 made 0 model calls" "admitted SL-2 by ben into batch b1 (lane A, size S)" "admitted SL-3 by ben into batch b1 (lane A, size S), held behind SL-2" "the supervisor'\''s next tick picks them up" "summary: 3 of 4 admitted, 1 not admitted: SL-1 SL-2 SL-3 admitted; SL-4 not admitted (t)")" ]'
 # An epic's children are triaged in its feature batch, and each says so while the epic is still starting.
 # SC-3's triage in the feature batch ends only once the test has read what was said so far.

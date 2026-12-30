@@ -22,14 +22,25 @@ import { cutText } from './cut-text.mjs';
 import { join, dirname, resolve, relative, isAbsolute, basename, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { repoStateOf } from './desk-env.mjs';
+import { parseLiveReads } from './config-schema.mjs';
+import {
+  repoConfigValues,
+  repoStateOf,
+} from './desk-env.mjs';
 import { startDetached, detachedRecord, anyRunning, hooklessGit, gitError, dirtyPaths } from './check-build.mjs';
+import { NO_READS } from './follow-reads.mjs';
 import { parkOnlyNames } from './undraft.mjs';
 import { hostFixtureHead } from './host-actions.mjs';
 import { excludeFromGit } from './git-exclude.mjs';
 
 // The row's grammar is the config schema's: the items as { reads: [{ name, command, caps }], errors: [item] }.
-export { parseLiveReads } from './config-schema.mjs';
+export { parseLiveReads };
+// Repo `slug`'s row for a ticket's follow steps, read only where one of `steps` names a live read; one that
+// cannot be read has no entry.
+export const readsRow = (slug, steps) => {
+  if (!steps.some((s) => s.live_read)) return NO_READS;
+  try { return parseLiveReads(repoConfigValues(slug, 'live-reads')); } catch { return NO_READS; }
+};
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // A name stands alone: a dot ends it only where no name character follows, so `gateway` is not named
@@ -105,21 +116,20 @@ export const MAX_BYTES = 1024 * 1024;
 // The read of entry `name` recorded for ticket `key` at `head`, or null when none was started there:
 // { state: 'running', command, base } or { state: 'done', command, base, code (a number, or null when
 // it stopped without writing one), error (its last line on stderr, else on stdout), out (its stdout's
-// path), bytes (its stdout's size) }, where base is the commit of the checkout it ran in.
+// path), bytes (its stdout's size) }, where base is the commit of the checkout it ran in, each with its
+// process's `pid` and when it `started`. For a follow step's read, `head` is the day (pass/follow-read.mjs).
 export function readRecord(dir, key, head, name) {
   if (!head) return null;
   const r = detachedRecord(dir, stem(key, head, name));
   if (!r) return null;
-  if (r.state === 'running') return { state: 'running', command: r.rec.command, base: r.rec.base };
+  const { command, base, pid, started } = r.rec;
+  if (r.state === 'running') return { state: 'running', command, base, pid, started };
   const out = file(dir, key, head, name, 'out');
   const error = cutText(lastLine(file(dir, key, head, name, 'err')) || lastLine(out), 300);
   let bytes = 0;
   try { bytes = statSync(out).size; } catch { bytes = 0; }
-  return { state: 'done', command: r.rec.command, base: r.rec.base, code: r.code, error, out, bytes };
+  return { state: 'done', command, base, pid, started, code: r.code, error, out, bytes };
 }
-
-// Whether any read recorded in dir is still running: the checkout it runs in is not to be moved.
-export const readsRunning = (dir) => anyRunning(dir);
 
 // Starts `command` with sh in cwd (the checkout prepareCheckout made, at commit `base`), detached
 // (check-build.mjs startDetached): stdout and stderr to their files, its exit code to the code file.
@@ -154,6 +164,26 @@ export function prepareCheckout(dir, { origin, branch }) {
   const want = git('-C', dir, 'rev-parse', ref).stdout.trim();
   if (!/^[0-9a-f]{40}$/.test(head) || head !== want) return { ok: false, why: `${dir} is at ${head.slice(0, 9) || 'no commit'}, not origin's ${branch} ${want.slice(0, 9)}` }; // cut-ok: a sha
   return { ok: true, sha: head };
+}
+
+// Where the reads merged tickets' follow steps name (pass/follow-read.mjs) keep their output, and their
+// checkers theirs: beside the repo's state directory, never under it, as every other follow-step checker
+// may read that and quote it on a PR.
+export function followReadDir(state) {
+  const repoState = repoStateOf(state);
+  return join(dirname(repoState), 'follow-reads', basename(repoState), relative(repoState, state));
+}
+
+// Whether something runs in the pass's one checkout for live reads and check builds, so it may not be moved:
+// never once this pass has brought it up, as what runs there then started from it. `ctx` is pass.mjs's CTX.
+export const checkoutBusy = (ctx) => !ctx.readCheckout && [ctx.READ_DIR, followReadDir(ctx.state), ctx.BUILD_DIR].some((dir) => anyRunning(dir));
+// Brings that checkout to origin's default branch, once a pass: { cwd, sha }, { busy: true } while it may not
+// be moved, or { why } where it cannot be brought there, which no later pass clears by itself.
+export function bringCheckout(ctx) {
+  if (checkoutBusy(ctx)) return { busy: true };
+  ctx.readCheckout ??= prepareCheckout(ctx.READ_CHECKOUT, { origin: ctx.originUrl(), branch: ctx.READ_BRANCH });
+  const { ok, sha, why } = ctx.readCheckout;
+  return ok ? { cwd: ctx.READ_CHECKOUT, sha } : { why: `the pass's checkout could not be brought to origin's ${ctx.READ_BRANCH}: ${why}` };
 }
 
 // Saves a finished read's stdout as the ticket's fixture, <fixtures>/<key>/<name>.json, mode 0644.

@@ -11,6 +11,7 @@
 //
 // Jest's bound is the test cap (config §3b, else the machine profile's test-cap), turbo's the
 // profile's turbo-concurrency, 1 on WSL where that row is unset; each says so on stderr when added.
+// A --maxWorkers given to a turbo run is taken out, as turbo refuses it, and passed on to its tasks.
 // A test run whose Jest cannot be given the flag runs with JEST_WORKER_CAP set, and says so, and says
 // why the variable will not reach Jest where turbo's strict env mode or the Jest config stops it
 // (jest-cap-reach.mjs).
@@ -102,8 +103,12 @@ async function runRecord(lock, ws) {
     const E = await import('./desk-env.mjs');
     let start = null;
     try { start = (await import('./leases.mjs')).ledgerStarts([process.pid], E.psRows).get(process.pid) ?? null; } catch { /* unread */ }
-    TR.running({ wrapper, pid: process.pid, start, cls, pool, ticket: process.env.DESK_EXIT_KEY || null, worktree: process.cwd(), cmd: ws.join(' '), ms: TR.runMs(E.configValue) });
-    return (code, secs) => { try { TR.closed({ wrapper, code, secs }); } catch { /* the record is a measurement */ } };
+    const ticket = process.env.DESK_EXIT_KEY || null;
+    TR.running({ wrapper, pid: process.pid, start, cls, pool, ticket, worktree: process.cwd(), cmd: ws.join(' '), ms: TR.runMs(E.configValue) });
+    // What a worker's suite run tests is read beside its command, which does not wait for it.
+    const { SUITE_CLASSES, startedRunOf } = await import('./test-skips.mjs');
+    const run = ticket && SUITE_CLASSES.includes(cls) ? startedRunOf(ws.join(' ')) : null;
+    return async (code, secs) => { try { TR.closed({ wrapper, code, secs, run: await run }); } catch { /* the record is a measurement */ } };
   } catch { return null; }
 }
 
@@ -151,7 +156,7 @@ async function runMeasured(lock, ws, peak) {
   if (timer) clearInterval(timer);
   child = null;
   dropShortTmp(wrapper);
-  close?.(code, Math.round((Date.now() - t0) / 1000));
+  await close?.(code, Math.round((Date.now() - t0) / 1000));
   if (!peak) return code;
   if (timer) sample();
   const jest = lock === 'test' && workers ? { jest_workers: workers, jest_cap: (await limits().catch(() => ({}))).jest ?? null } : {};
@@ -164,17 +169,23 @@ async function runMeasured(lock, ws, peak) {
   return code;
 }
 
+// The test runners bound's `added` names, as its note calls them.
+const RUNNERS = { jest: 'Jest', vitest: 'Vitest', both: 'Jest and Vitest' };
 // The command to run under `lock`, its caps added, one NUL-ended word each. -> exit code
 async function printBound(lock, ws) {
   const r = bound(ws, await limits());
+  if (r.dropped) {
+    const passed = (r.env && lock === 'test') || r.added.some((x) => x.tool !== 'turbo');
+    console.error(`with-lock.sh: took out ${r.dropped}, which turbo refuses${passed ? '' : '; no cap could be passed to its tasks, so only its --concurrency and the repo\'s own test config limit them'}`);
+  }
   for (const x of r.added) {
-    console.error(`with-lock.sh: added ${x.via === 'turbo' ? `-- ${x.flag}` : x.flag} to bound ${x.tool === 'jest' ? `Jest${x.via === 'turbo' ? ' under turbo run' : ''}, the test cap` : 'turbo run, the machine profile\'s turbo-concurrency'}`);
+    console.error(`with-lock.sh: added ${x.via === 'turbo' ? `-- ${x.flag}` : x.flag} to bound ${x.tool === 'turbo' ? 'turbo run, the machine profile\'s turbo-concurrency' : `${RUNNERS[x.tool]}${x.via === 'turbo' ? ' under turbo run' : ''}, the test cap`}`);
   }
   // Only a test run asks Jest to read its cap from the environment, and never over one already set.
   let out = r.words;
   if (r.env && lock === 'test' && !process.env.JEST_WORKER_CAP) {
     out = ['env', `JEST_WORKER_CAP=${r.env.JEST_WORKER_CAP}`, ...out];
-    const drops = capReach(ws, { cap: r.env.JEST_WORKER_CAP });
+    const drops = capReach(r.words, { cap: r.env.JEST_WORKER_CAP });
     console.error(`with-lock.sh: set JEST_WORKER_CAP=${r.env.JEST_WORKER_CAP}, the test cap, as ${r.why}; ${drops.length
       ? `JEST_WORKER_CAP will not reach Jest: ${reachText(drops)}` : `a Jest config reads it as ${CONFIG_READ} or sets maxWorkers at or under it`}`);
   }

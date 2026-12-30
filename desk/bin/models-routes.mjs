@@ -16,6 +16,9 @@
 // (endpoint-subscriptions.mjs). One that is off, or that is or may be another owner's (subscription-owners.mjs), is
 // not asked and gets nothing.
 //
+// A route names the tools its harness gives a worker (worker-tools.mjs) and its model's window: a Claude model's by its
+// version (model-windows.mjs), any other's as the list it came from gives it, or none.
+//
 // A listed model is a scored one only by an exact name: an alias in force, else the release's own name written the
 // same but for case and for a space, dot, dash or underscore between its parts (`gpt-6.3-astra`, `GPT-6.3 Astra`). A
 // match by the release's name is recorded as an alias. A name that fits none, or more than one, is printed and gets
@@ -34,6 +37,7 @@ import { isMain } from './is-main.mjs';
 import { GO, KIND_LABEL, PROVIDER_OF, checkLogin, loginEnv, loginUnusable, numbered, readGoList, readKey, readSubscriptions, subscriptionPools, tilde } from './logins.mjs';
 import { localDay } from './machine.mjs';
 import { modelRows } from './model-list.mjs';
+import { contextWindow } from './model-windows.mjs';
 import { ARENA, matchBoard } from './models-arena.mjs';
 import { idFrom } from './models-benchmarks.mjs';
 import { MAX_BYTES, readCatalogue, refresh } from './models-catalogue.mjs';
@@ -44,6 +48,7 @@ import { dayText } from './models-scores.mjs';
 import { BUILT_SOURCE, accountHash, amend, keyOf, readModels } from './models-store.mjs';
 import { same } from './queue-store.mjs';
 import { subscriptionOwners } from './subscription-owners.mjs';
+import { HARNESS_TOOLS } from './worker-tools.mjs';
 
 export const STANDS_MS = 48 * 60 * 60 * 1000;
 // The CLI each kind's work runs in: desk runs an endpoint subscription's model in Claude Code.
@@ -51,13 +56,14 @@ const harnessOf = (kind) => (kind === 'codex' ? 'codex' : 'claude');
 
 // ---- the lists -------------------------------------------------------------------------------------------
 // What each kind lists for one login, `path` the name a route is kept by and `names` what the model may be scored as,
-// and when its provider gave the list, in ms.   -> { rows: [{ path, names, efforts }], at }; throws where it cannot be read
+// `context` its window in tokens, null where nothing gives one, and when its provider gave the list, in ms.
+//   -> { rows: [{ path, names, efforts, context }], at }; throws where it cannot be read
 const READ = {
   async claude(login, { env, now }) {
     const rows = await modelRows(loginEnv(login, signedIn(env)), MAX_BYTES);
     if (!rows) throw new Error('Claude Code gave no model list');
     // `opus[1m]` is Opus with a longer context, and a dated id is that release.
-    return { at: now, rows: rows.map((m) => ({ path: m.id.replace(/\[.*\]$/, ''), efforts: m.efforts })).map((m) => ({ ...m, names: [m.path.replace(/-\d{8}$/, '')] })) };
+    return { at: now, rows: rows.map((m) => ({ path: m.id.replace(/\[.*\]$/, ''), efforts: m.efforts })).map((m) => ({ ...m, names: [m.path.replace(/-\d{8}$/, '')], context: contextWindow(m.path) })) };
   },
   async codex(login, { env, now }) {
     const cat = readCatalog(loginEnv(login, env));
@@ -65,14 +71,14 @@ const READ = {
     const at = Date.parse(cat.fetched_at);
     if (!Number.isFinite(at)) throw new Error('its model catalog does not say when Codex fetched it');
     if (at + STANDS_MS <= now) throw new Error(`Codex last fetched its model catalog on ${iso(at).slice(0, 10)}`); // cut-ok: an ISO time's day
-    return { at: Math.min(at, now), rows: cat.models.map((slug) => ({ path: slug, names: [slug], efforts: cat.efforts[slug] })) };
+    return { at: Math.min(at, now), rows: cat.models.map((slug) => ({ path: slug, names: [slug], efforts: cat.efforts[slug], context: cat.contexts[slug] })) };
   },
   async [GO](login, { now, goList }) {
-    return { at: now, rows: (await goList()).map((m) => ({ path: m.model, names: [m.id, m.name].filter(Boolean), efforts: m.efforts })) };
+    return { at: now, rows: (await goList()).map((m) => ({ path: m.model, names: [m.id, m.name].filter(Boolean), efforts: m.efforts, context: m.context })) };
   },
 };
 // A kind that serves a fixed list (Token Pass) has no list to ask for: desk's own copy is it, less each model's vendor.
-const fixedList = (kind) => async (login, { now }) => ({ at: now, rows: (endpointRow(kind).models ?? []).map((m) => ({ path: `${kind}/${m}`, names: [m.slice(m.lastIndexOf('/') + 1)], efforts: [] })) }); // cut-ok: from a slash's position
+const fixedList = (kind) => async (login, { now }) => ({ at: now, rows: (endpointRow(kind).models ?? []).map((m) => ({ path: `${kind}/${m}`, names: [m.slice(m.lastIndexOf('/') + 1)], efforts: endpointRow(kind).efforts?.[m] ?? [], context: endpointRow(kind).contexts?.[m] ?? null })) }); // cut-ok: from a slash's position
 // Why login `s` cannot be asked, or null.
 function unusable(s, env) {
   if (isEndpointKind(s.tool)) return readKey(s.dir).why ?? null;
@@ -168,8 +174,9 @@ function withRoutes(s, ever, accounts, { owner, lists, subs, now }) {
       out.releases.add(model.release);
       if (how === 'name') put('aliases', record('aliases', { name: row.path, model_id: model.id, from: at, to: null, missing: { to: 'not_published' } }));
       for (const effort of row.efforts.length ? row.efforts : [null]) {
-        const route = put('routes', record('routes', { model_id: model.id, provider: PROVIDER_OF[kind], path: row.path, harness: harnessOf(kind), harness_version: null, effort, tools: [], context: null, region: null,
-          missing: { harness_version: 'not_observed', context: 'not_observed', region: 'not_published', ...(effort === null ? { effort: 'not_published' } : {}) } }));
+        const harness = harnessOf(kind), { context } = row;
+        const route = put('routes', record('routes', { model_id: model.id, provider: PROVIDER_OF[kind], path: row.path, harness, harness_version: null, effort, tools: [...HARNESS_TOOLS[harness]], context, region: null,
+          missing: { harness_version: 'not_observed', region: 'not_published', ...(context === null ? { context: 'not_published' } : {}), ...(effort === null ? { effort: 'not_published' } : {}) } }));
         for (const name of names) {
           const pool = put('pools', record('pools', { id: pools.get(`${kind} ${name}`), provider: PROVIDER_OF[kind] }));
           const e = record('entitlements', { route_id: route.id, pool_id: pool.id, subscription: { kind, name }, source: BUILT_SOURCE, status: 'active', observed_at: iso(list.at), expires_at: iso(list.at + STANDS_MS) });

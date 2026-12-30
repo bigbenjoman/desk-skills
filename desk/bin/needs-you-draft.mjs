@@ -4,10 +4,12 @@
 // off-head verdict, needs-you reads the review again, as the pass does: at the head and not clean, the item
 // names what it found and offers a worker to fix it, never another review; still off the head, it names
 // both commits.
-import { repoConfigValue, repoVerdictLogins } from './desk-env.mjs';
+import { onUnlessOff } from './config-schema.mjs';
+import { repoConfigValue, repoConfigValues, repoDirs, repoGateReviewers, repoPermission, repoVerdictLogins } from './desk-env.mjs';
 import { ghRepoOf } from './desk-q-model.mjs';
 import { draftHoldNow, holdCmd, overWords, refOf } from './draft-hold.mjs';
-import { UNFETCHED, relistFix, relistedAt, unlistedIn, unreadableIn, verdictReviewAt } from './fix-tries.mjs';
+import { UNFETCHED, acceptedGaps, relistFix, relistedAt, repoLevers, unlistedIn, unreadableIn, verdictReviewAt } from './fix-tries.mjs';
+import { gapPlacesAt, gateRows, ticketCarryIn } from './gap-places.mjs';
 import { andList } from './needs-you-contract.mjs';
 import { DESK_REVIEW_CLEAN, parseVerdict, verdictAtHead } from './undraft.mjs';
 
@@ -39,6 +41,17 @@ export function draftReviewOf(r, t, reads) {
   if (!reads || t?.result?.pr == null || !at || !logins) return null;
   const { v } = reads.pr(r, t.result.pr, ',reviews');
   return verdictReviewAt(v?.reviews, logins, at);
+}
+
+// The places a fix on ticket t's PR takes its gap lists from (gap-places.mjs gapPlacesAt), from `v`, the PR
+// as GitHub has it now with its base and reviews (null unread), and `accepted`, the gaps the person
+// accepted there, where `v` holds its comments, and `workerMay` the repo's §3 grants. null where config §3b "Review: gap place lists" is off.
+export function gapPlacesOf(r, t, v) {
+  if (!onUnlessOff(repoConfigValue(r.slug, 'gap-places'))) return null;
+  const logins = repoVerdictLogins(r.slug);
+  const carry = ticketCarryIn(repoDirs(r.slug).root, t, v, () => repoLevers(r.slug));
+  const gates = gateRows((id) => repoConfigValues(r.slug, id), () => repoGateReviewers(r.slug));
+  return { ...gapPlacesAt(t, v, { logins, carry, gates }), accepted: acceptedGaps(t, v, { logins }), workerMay: (row) => repoPermission(r.slug, row) === 'yes' };
 }
 
 // A review's own page on GitHub, which the mirror's copy of it holds, or its PR's where that could not be read.
@@ -101,7 +114,7 @@ function readNow(r, t, reads) {
   const head = String(pr?.headRefOid ?? '');
   if (!head) return null;
   const row = String(repoConfigValue(r.slug, 'clean-verdict') ?? '').trim();
-  const { v } = verdictAtHead(pr.reviews, logins, head, /^(todo|none)?$/i.test(row) ? DESK_REVIEW_CLEAN : row);
+  const { v } = verdictAtHead(pr.reviews, logins, head, /^(todo|none)?$/i.test(row) ? DESK_REVIEW_CLEAN : row, undefined, null, () => null);
   if (v.clean) return { at: true, head, clean: true, left: [] };
   if (v.settle) {
     const left = (/not clean \(([^)]*)\)/.exec(v.why)?.[1] ?? '').split(/\s+/).map((p) => p.split('=')).map(([k, n]) => [k, Number(n)]).filter(([, n]) => n > 0);

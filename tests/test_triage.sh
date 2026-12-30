@@ -24,6 +24,16 @@ check "DS-1657: a run that called the model is a row of runs.jsonl, with its cal
   '[ "$(tail -n1 "$RUNS" | jq -r "[.ticket, .calls, .verdict.lane] | @tsv")" = "$(printf "fix-thing\t1\tA")" ]'
 check "first pass: names git commands, and no git -C or fetch"          'prompt_git 0 | grep -q "^git show" && ! prompt_git 0 | grep -qE "^git (-C|fetch)"'
 check "AC1: the prompt asks for one of the four change kinds"           'tr "\0" "\n" < "$STUB_LOG.0" | grep -qF "\"change_kind\": \"relocate|schema|shared|surface\""'
+# A git older than 2.42 knows no --exclude: the other folders of remote branches are named instead.
+for r in main fix/DS-9-x desk-usage/0123456789abcdef/fix/DS-9-x/20261209101112345; do git -C "$T/repo" update-ref "refs/remotes/origin/$r" HEAD; done
+check "DS-2098 AC6: the branches triage lists leave out a cloud session's usage branches" 'prompt_git 0 | grep "^git for-each-ref" | grep -q -- "--exclude=refs/remotes/origin/desk-usage "'
+printf '#!/usr/bin/env bash\nfor a in "$@"; do case "$a" in --exclude=*) exit 129 ;; esac; done\nexec "%s" "$@"\n' "$(command -v git)" > "$T/stub/git"; chmod +x "$T/stub/git"
+rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
+out=$(bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+rm -f "$T/stub/git"; hash -r
+listed="$(prompt_git 0 | grep "^git for-each-ref")"
+check "DS-2098 AC6: so do they on a git that knows no --exclude" '[ $rc -eq 0 ] && [[ "$listed" == *" refs/heads refs/remotes/origin/fix refs/remotes/origin/main" ]]'
+for r in main fix/DS-9-x desk-usage/0123456789abcdef/fix/DS-9-x/20261209101112345; do git -C "$T/repo" update-ref -d "refs/remotes/origin/$r"; done
 for k in '' 'move'; do
   rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
   out=$(LC_STUB_KIND="$k" bash "$B/triage.sh" fix-thing 2>&1); rc=$?

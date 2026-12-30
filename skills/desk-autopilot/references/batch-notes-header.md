@@ -19,7 +19,8 @@ measured on, ~16GB of a 24GB grant. Nothing inside the guest can see that limit.
 **Cap the test runner every time. Never run the bare §4 Unit tests command.** The cap is config §3b
 "Test worker cap under the test lock" (and its lower figure while available memory is in the hold
 band of §3b "Spawn gate (available memory)"), appended as `--maxWorkers=<cap>` **only to a Jest or
-Vitest command**; never to pytest or another runner, which rejects the flag. `with-lock.sh`
+Vitest command**; never to pytest or another runner, which rejects the flag, nor to a turbo run, which
+refuses it too: `with-lock.sh` passes the cap to its tasks where it can. `with-lock.sh`
 serialises suites, typechecks *and* lints on one lock, so exactly one runs machine-wide at a time.
 Do not raise the cap without re-reading available memory.
 

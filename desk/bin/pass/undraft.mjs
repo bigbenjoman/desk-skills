@@ -48,7 +48,8 @@
 import { cutText } from '../cut-text.mjs';
 import { draftHoldOn, draftHoldPast, draftReleased, mergeFirstIn, overWords, refOf, unreadWords } from '../draft-hold.mjs';
 import { undraftCall, undraftComment, personHold, redraftAsk, redraftAnswered, repairSaid, verdictReadAt, verdictAtHead } from '../undraft.mjs';
-import { acceptedGaps, draftHasGaps, reviewFix, instructionFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, personState, prInConflict, treeConflicting } from '../fix-tries.mjs';
+import { acceptedGaps, draftHasGaps, reviewFix, instructionFix, conflictFix, syncFix, renamesFix, reviewTry, seatTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, personState, prInConflict, treeConflicting } from '../fix-tries.mjs';
+import { gapPlacesAt } from '../gap-places.mjs';
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { dragCells, dragFiles } from '../evidence.mjs';
 import { FOLLOW_ON_MAX } from '../harvest.mjs';
@@ -164,7 +165,7 @@ export function* decideRenames(snap) {
 //   reads         the readers undraftCall and the fix tries call as they need them (pass.mjs's):
 //                 untriggered, runOf, fault, stale, runnerWait, runsAfter (undraftCall's), baseMoves(t, head) -> { carry,
 //                 scope, baseMerge, mergedOnly, behind }, driver(n, head) (the merge driver's rerun record),
-//                 built(n, head), evidenceRun(n, head), missingShots(body, t) (the files body's cells
+//                 seatWait(head) (codex-login.mjs), built(n, head), evidenceRun(n, head), missingShots(body, t) (the files body's cells
 //                 name that t's screenshot directory does not hold), shotDir(t), baseReads(head),
 //                 reviewComments(id, { key, pr }) -> { comments } or { comments: null, error },
 //                 waived(n, head, checks, names) (the merge driver waives these red checks: pass.mjs waivedAt),
@@ -284,11 +285,12 @@ export function* decideUndraft(snap) {
     // A red required check goes to a fix worker, and a head with no verdict to read to a review worker.
     let rf = null;
     if (hold) rf = null;
-    else if (asked) rf = { call: 'requeue', fix: instructionFix(t, { pr: n, head, ready: false, answer: asked.why, from: 'redraft', by: asked.by, redraft_at: asked.at }) };
+    // Ahead of the review fix below, so gaps the review that holds at its head left go with it, each with its places.
+    else if (asked) rf = { call: 'requeue', fix: instructionFix(t, { pr: n, head, ready: false, answer: asked.why, from: 'redraft', by: asked.by, redraft_at: asked.at, places: cfg.gapPlaces ? gapPlacesAt(t, v, { logins: cfg.handle, carry, gates: { ...snap.gates, stateChecks: cfg.stateChecks, reviewers: cfg.gateReviewers }, status: s }) : null }) };
     else if (gated) rf = null;
     else if (gateFix) rf = gateFix;
     else if (c.call === 'findings') {
-      const fixFor = (tk) => reviewFix(tk, { pr: n, head, verdict: c.verdict, body: c.review, comments }, { judgement: cfg.judgement, workerMay: cfg.workerMay, outside: () => reads.outside?.(n, head, t.key) ?? null, title: () => reads.title?.(t.key) ?? null, settled: () => reads.settled?.(t.key) ?? [],
+      const fixFor = (tk) => reviewFix(tk, { pr: n, head, verdict: c.verdict, body: c.review, comments }, { judgement: cfg.judgement, workerMay: cfg.workerMay, gapPlaces: cfg.gapPlaces, outside: () => reads.outside?.(n, head, t.key) ?? null, title: () => reads.title?.(t.key) ?? null, settled: () => reads.settled?.(t.key) ?? [],
         // The gaps the person accepted since the review, read off this same PR view: no fix try for them (DS-1674).
         // With settleAcceptance's logins (cfg.handle), never the widened `handle`: a gap is dropped only where
         // that step can send the worker that records it.
@@ -308,11 +310,14 @@ export function* decideUndraft(snap) {
       const cleanAt = verdictAtHead(v.reviews ?? [], handle, head, String(cfg.clean ?? '').trim(), carry).cleanAt;
       // The view may be a copy from before a verdict was posted at the head, so its reviews are read live first.
       const live = yield { type: 'pr-view', key: t.key, pr: n, fresh: true };
-      const posted = live?.headRefOid === head ? verdictReadAt(live.reviews, verdictHandle(t, n, cfg.handle, live.reviews), head, cloudHead(t)) : null;
+      // A try for a review that ran with no Codex seat goes to a head that has one posted, unless another is there now.
+      const again = c.seat && live?.headRefOid === head && verdictAtHead(live.reviews ?? [], verdictHandle(t, n, cfg.handle, live.reviews), head, String(cfg.clean ?? '').trim(), carry).v.seat;
+      const posted = !again && live?.headRefOid === head ? verdictReadAt(live.reviews, verdictHandle(t, n, cfg.handle, live.reviews), head, cloudHead(t)) : null;
       if (posted && !snap.dry) yield { type: 'verdict-read', key: t.key, pr: n, head, location: posted.location, carried: false, reviews: live.reviews, base: v.baseRefName ?? null, handle: verdictHandle(t, n, cfg.handle, live.reviews) };
       rf = !live ? { call: 'wait', why: 'its reviews could not be read live before a review try; the next pass tries again' }
         : live.headRefOid !== head ? { call: 'wait', why: `its head moved to ${String(live.headRefOid ?? '').slice(0, 12) || '(unread)'} since it was read; the next pass reads that head` }
           : posted ? { call: 'wait', why: `a review verdict is posted at its head ${head.slice(0, 12)}, read live, so no review try goes out; the next pass reads it` }
+            : again ? seatTry(t, { pr: n, head, why: c.why, wait: reads.seatWait?.(head) ?? null })
             : reviewTry(t, { pr: n, head, why: c.why, base: snap.base, baseMerge, targeted: c.targeted, mergeOnly: !!(cleanAt && mergedOnly?.(cleanAt)) });
     }
     else if (c.call === 'conflict') {

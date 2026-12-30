@@ -3,7 +3,7 @@
 // pass takes at its head (pass/shared.mjs cloudHead, undraft.mjs verdictReadAt `cloud`) is also reviewed
 // here, at that same head, in the background, so it gets the cross-vendor review a local PR gets. Not
 // one whose cloud verdict is cross-vendor already (its marker's vendor=codex-cross), nor any where §3b
-// "Shadow review of cloud PRs" is `off` (shadowOn). The first SHADOW_LIMIT logged make the trial whose
+// "Shadow review of cloud PRs" is `off`. The first SHADOW_LIMIT logged make the trial whose
 // summary the pass prints once; the reviews go on past it.
 //
 // Each enrolled PR is an item in <repo state>/shadow-review.json, keyed `<ticket>#<pr>`, holding the
@@ -40,19 +40,19 @@
 //   import { enroll, wanted, runShadows, summaryLines, shadowsRunning, trialFromLedger } from './shadow-review.mjs'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
+import { codexUnread } from './codex-seat.mjs';
 import { isMain } from './is-main.mjs';
 import { batchPaths, expandHome, repoSlug } from './desk-env.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { fold as ledgerFold } from './ticket-ledger.mjs';
 import { ledgerOn } from './queue-ledger.mjs';
+import { loadShadows as load, shadowFile, shadowItems } from './shadow-items.mjs';
 import { parseVerdict } from './undraft.mjs';
 import { reviewFindings } from './fix-tries.mjs';
 
 // The trial's size: its summary is printed once this many PRs are logged. Enrollment is not capped.
 export const SHADOW_LIMIT = 10;
-// §3b "Shadow review of cloud PRs": `on` (unset, or anything but `off`) or `off`.
-export const shadowOn = (value) => String(value ?? '').trim().toLowerCase() !== 'off';
 // Two findings in one file this many lines apart or fewer are the same finding.
 export const LINE_NEAR = 3;
 export const SEVERITIES = ['P0', 'P1', 'P2'];
@@ -63,7 +63,7 @@ const RECORDING_MS = 600_000;
 // A start a crashed pass left part way is claimed again after this long, as levers-audit's.
 const STARTING_MS = 3_600_000;
 
-export const shadowFile = (slug) => join(batchPaths(slug).state, 'shadow-review.json');
+export { shadowFile, shadowItems };
 export const shadowKey = (ticket) => `shadow.${ticket}`;
 // The repo's ticket ledger folder (the standing queue's, as queue-ledger.mjs ledgerTarget names it).
 export const ledgerDir = (slug) => dirname(batchPaths(slug).queue);
@@ -75,12 +75,6 @@ const busy = (i, now) => i.state === 'running' || i.state === 'recording' || sta
 // A round 1 review not logged yet, whatever its state but failed for good: the merge waits on it.
 const pending = (i) => !i.first && i.state !== 'failed' && i.state !== 'logged';
 
-function load(file) {
-  try {
-    const q = JSON.parse(readFileSync(file, 'utf8'));
-    return { v: 1, items: q?.items ?? {}, summary_at: q?.summary_at ?? null };
-  } catch { return { v: 1, items: {}, summary_at: null }; }
-}
 // Runs `fn(file's contents)` under its lock and writes it back.
 function withFile(file, fn) {
   mkdirSync(dirname(file), { recursive: true });
@@ -214,8 +208,6 @@ export function heldLabel(items, pr) {
   return !h ? null : h.kind === 'review' ? 'held by shadow review (not logged yet)'
     : 'held by shadow review (a P0/P1 the cloud review missed is not fixed yet)';
 }
-// The items of repo `slug`'s shadow-review.json ({} where there is none or it cannot be read).
-export const shadowItems = (slug) => load(shadowFile(slug)).items;
 
 // Why the merge of PR `pr` is held by the trial, or null: its round 1 review is not logged yet (and has
 // not waited past twice the hold limit unstarted: timed_out), or a logged review found a P0/P1 the
@@ -521,7 +513,8 @@ export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, e
       const done = withFile(file, (q) => {
         const i = q.items[idOf(item)];
         if (!i) return null;
-        Object.assign(i, { state: 'logged', logged_at: iso, local, missed, round, tries: 0, ...(hold ? { hold } : {}) });
+        // `codex_at`: the head its Codex seat read, which codex-seat.mjs counts as the PR's.
+        Object.assign(i, { state: 'logged', logged_at: iso, local, missed, round, tries: 0, codex_at: local && !codexUnread(text) ? item.head : null, ...(hold ? { hold } : {}) });
         if (round === 1) i.first = { head: item.head, local, missed, logged_at: iso };
         if (outcome) (i.outcomes ??= []).push({ outcome: outcome.outcome, head_sha: outcome.head, at: iso });
         return { ...i };

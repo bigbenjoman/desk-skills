@@ -1,6 +1,6 @@
 // suite: key-scan (a key in a finished worker's transcript is one security ask naming the session and the key's prefix)
 // layer: L2
-// covers: desk/bin/pass/key-scan.mjs desk/bin/env-secrets.mjs
+// covers: desk/bin/pass/key-scan.mjs desk/bin/key-alerts.mjs desk/bin/env-secrets.mjs
 // DS-1431: a PEM block with no key material in it (a committed CI placeholder) is no key, and a key read
 // from a file committed in the repo at that content says so.
 // DS-1144 AC6: the pass reads a finished worker's stream-json log once, and a key in it is one security
@@ -8,11 +8,16 @@
 import { writeFileSync, appendFileSync, existsSync, readFileSync, mkdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { randomInt } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { keyPrefixesIn, keyMaterialIn } from '../desk/bin/env-secrets.mjs';
-import { scanSession, scanWorker, transcriptKeys, transcriptSources, callLabel, keyScanPath, keysOf, exposureLog, fileRead } from '../desk/bin/pass/key-scan.mjs';
 import { rsaKey, ecKey, edKey, pemOf, opensshPem } from './lib/private_keys.mjs';
 import { scratch } from './scratch.mjs';
+
+// desk-env.mjs, which key-scan.mjs imports, reads its homes when it loads.
+const home = scratch('key-alerts-');
+Object.assign(process.env, { HOME: home, DESK_HOME: join(home, 'desk') });
+const { scanSession, scanWorker, transcriptKeys, transcriptSources, callLabel, keyScanPath, keysOf, exposureLog, addExposure, fileRead } = await import('../desk/bin/pass/key-scan.mjs');
 
 // Every commit here is from before the sessions scanned (BEGAN), unless a case says otherwise.
 process.env.GIT_COMMITTER_DATE = process.env.GIT_AUTHOR_DATE = '2026-12-01T00:00:00Z';
@@ -516,11 +521,11 @@ t('DS-1431 AC2 a session holding a real PEM key still asks, as today',
 // 'unchecked' where it could not be settled, or 'no row'. `began` null is a log that gives no time.
 const init = (id, cwd, began = BEGAN) => line({ type: 'system', subtype: 'init', session_id: id, ...(cwd ? { cwd } : {}), ...(began ? { written_at: began } : {}) });
 let scans = 0;
-const verdict = (text, { root, repo = null, began } = {}) => {
-  const key = `BB-${++scans}`, path = join(state, `${key}.log`);
+const verdict = (text, { root, repo = null, began, stateDir = state } = {}) => {
+  const key = `BB-${++scans}`, path = join(stateDir, `${key}.log`);
   writeFileSync(path, init(key, root, began) + text);
-  scanSession({ stateDir: state, key, session: key, log: path, ask, repo });
-  const row = JSON.parse(readFileSync(exposureLog(state), 'utf8').trim().split('\n').at(-1));
+  scanSession({ stateDir, key, session: key, log: path, ask, repo });
+  const row = JSON.parse(readFileSync(exposureLog(stateDir), 'utf8').trim().split('\n').at(-1));
   return row.session !== key ? 'no row' : row.unchecked ? 'unchecked' : row.committed;
 };
 const call = (name, input, text, id = 'u') => toolUse(id, name, input) + resultOf(id, text);
@@ -541,16 +546,75 @@ writeFileSync(join(repo, 'changed.pem'), `${uncommitted}\n`);
 const tracked = join(repo, 'config', 'deploy.pem');
 const readsCommitted = join(state, 'AA-72.log');
 writeFileSync(readsCommitted, init('rd1', repo) + toolUse('toolu_r1', 'Read', { file_path: tracked }) + resultOf('toolu_r1', readFileSync(tracked, 'utf8')));
-const committed = scanSession({ stateDir: state, key: 'AA-72', session: 'rd1', log: readsCommitted, ask });
+// A state of its own for each: a key asked about already is not asked about again once it is committed.
+const firstAsk = scratch('key-scan-rd1-');
+const committed = scanSession({ stateDir: firstAsk, key: 'AA-72', session: 'rd1', log: readsCommitted, ask });
+{
+  // A repo whose scans run in its standing batch, which holds every ask; a named batch comes last.
+  const slug = 'acme__alerts';
+  const { batchPaths } = await import('../desk/bin/desk-env.mjs');
+  const { addAsk, answerAsk, readAsks } = await import('../desk/bin/asks.mjs');
+  const { keepAnswer, falseAlarm } = await import('../desk/bin/key-alerts.mjs');
+  const dir = batchPaths(slug).state;
+  if (!dir.startsWith(home)) throw new Error(`the scratch home is not in use: ${dir}`);
+  mkdirSync(join(dir, 'logs'), { recursive: true });
+  const r = { slug, repo: 'alerts', stateDir: dir };
+  const rows = () => readFileSync(exposureLog(dir), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const alert = (key, repo = null, path = null) => {
+    let made;
+    const file = path ?? join(dir, 'logs', `${key}.log`);
+    if (!path) writeFileSync(file, toolResult(`KEY=${GATEWAY}`));
+    scanSession({ stateDir: dir, key, session: `s-${key}`, log: file, repo, ask: (text, choice) => { made = addAsk(dir, text, Date.now(), { kind: 'security', choice }); return made; } });
+    return made.ask;
+  };
+  const one = alert('B-1');
+  t('DS-2002 an alert offers a real key or a false alarm, recommends neither, and says what each does',
+    [one.options, one.recommended ?? null, one.apply_by ?? null, /Answer real-key if .* or false-alarm if /.test(one.text)], [['real-key', 'false-alarm'], null, null, true]);
+  t('DS-2002 a key committed in the repo is no exposure, so its alert is no choice', alert('B-2', repo, readsCommitted).options ?? null, null);
+  const answered = (a, chose, by = 'person') => keepAnswer(r, answerAsk(dir, a.id, { chose, by }));
+  const before = rows();
+  const reply = answered(one, 'false-alarm');
+  const [first, ...rest] = rows();
+  t('DS-2002 AC1 the person\'s answer is kept on its own alert\'s line, every other line as it was',
+    [reply, first.answer.chose, first.answer.by, { ...first, answer: undefined }, rest], [' The phase gate leaves this alert out.', 'false-alarm', 'person', { ...before[0], answer: undefined }, before.slice(1)]);
+  const three = alert('B-3'), four = alert('B-4');
+  answered(three, 'real-key');
+  t('DS-2002 AC5 the decider\'s answer is not kept on the line', [answered(four, 'false-alarm', 'decider'), rows().slice(-2).map((e) => e.answer?.chose ?? null)], ['', ['real-key', null]]);
+  // An alert from before it was a choice: plain, answered in words that quote the key.
+  const five = addAsk(dir, 'Security: worker session s-B-5 (B-5) has a key in its transcript, starting "sk-".', Date.now(), { kind: 'security' }).ask;
+  addExposure(dir, { at: '2026-12-03T00:00:00.000Z', key: 'B-5', session: 's-B-5', prefixes: ['sk-'], committed: false, ask: five.id });
+  const early = falseAlarm(r, five.id);
+  t('DS-2002 AC6 one still open is answered first, and nothing is recorded', [early.ok, /record alerts ask:\d+ answer /.test(early.line), rows().at(-1).answer ?? null], [false, true, null]);
+  answerAsk(dir, five.id, { chose: `false alarm, ${GATEWAY} is a test key` });
+  const marked = falseAlarm(r, five.id);
+  t('DS-2002 AC6 once answered in words, its number marks it a false alarm', [marked.ok, rows().at(-1).answer.chose, keysOf(rows().at(-1))], [true, 'false-alarm', { leaked: [], open: [], cleared: ['2026-12-03T00:00:00.000Z'] }]);
+  const six = addAsk(dir, 'Security: worker session s-B-6 (B-6) has a key in its transcript, starting "sk-".', Date.now(), { kind: 'security' }).ask;
+  answerAsk(dir, six.id, { chose: 'not a key' });
+  t('DS-2002 AC6 an alert with no line of its own is given one', [falseAlarm(r, six.id).ok, rows().at(-1).session, rows().at(-1).ask === six.id, rows().at(-1).at === six.at], [true, 's-B-6', true, true]);
+  const other = addAsk(dir, 'Security: desk stopped git here', Date.now(), { kind: 'security' }).ask;
+  answerAsk(dir, other.id, { chose: 'done' });
+  const count = rows().length;
+  t('DS-2002 AC6 a number that is no key alert\'s is refused', [falseAlarm(r, other.id).ok, falseAlarm(r, 999).ok, rows().length === count], [false, false, true]);
+  const named = batchPaths(slug, 'E-9');
+  for (const d of [named.state, dirname(named.queue)]) mkdirSync(d, { recursive: true });
+  writeFileSync(named.queue, '{}');
+  const seven = addAsk(dir, 'Security: worker session s-B-7 (B-7) has a key in its transcript, starting "sk-".', Date.now(), { kind: 'security' }).ask;
+  addExposure(named.state, { at: '2026-12-04T00:00:00.000Z', key: 'B-7', session: 's-B-7', prefixes: ['sk-'], committed: false, ask: seven.id });
+  answerAsk(dir, seven.id, { chose: 'not a key' });
+  t('DS-2002 AC6 an alert whose worker ran in a named batch is marked on that batch\'s line, and given no other',
+    [falseAlarm(r, seven.id).ok, JSON.parse(readFileSync(exposureLog(named.state), 'utf8')).answer.chose, rows().length === count], [true, 'false-alarm', true]);
+  t('DS-2002 AC8 no ask still open, log line or reply holds the matched value, though an answer quoted it',
+    [readFileSync(exposureLog(dir), 'utf8'), JSON.stringify(readAsks(dir)), one.text, reply, marked.line].some((s) => s.includes(body.slice(0, 6))), false);
+}
 t('DS-1431 AC3 a key read from a committed file says it is committed in the repo, not leaked to the worker',
   [committed?.prefixes, asks.at(-1)?.includes('committed in the repo, not leaked to the worker'),
     asks.at(-1)?.includes('`, a key committed in the repo ("'), asks.at(-1)?.includes('Rotate it, then find how it reached the worker')],
   [['private key'], true, true, false]);
-t('a key read only from a committed file is an exposure line marked committed', JSON.parse(readFileSync(exposureLog(state), 'utf8').trim().split('\n').at(-1)).committed, true);
+t('a key read only from a committed file is an exposure line marked committed', JSON.parse(readFileSync(exposureLog(firstAsk), 'utf8').trim().split('\n').at(-1)).committed, true);
 const readsChanged = join(state, 'AA-73.log');
 writeFileSync(readsChanged, init('rd2', repo) + toolUse('toolu_r2', 'Read', { file_path: join(repo, 'changed.pem') }) + resultOf('toolu_r2', readFileSync(join(repo, 'changed.pem'), 'utf8'))
   + toolUse('toolu_r3', 'Read', { file_path: tracked }) + resultOf('toolu_r3', readFileSync(tracked, 'utf8')));
-scanSession({ stateDir: state, key: 'AA-73', session: 'rd2', log: readsChanged, ask });
+scanSession({ stateDir: scratch('key-scan-rd2-'), key: 'AA-73', session: 'rd2', log: readsChanged, ask });
 t('DS-1431 AC3 a key no commit holds, read from a tracked file changed since its commit, is asked as a leak, the committed key beside it named as such',
   [asks.at(-1)?.includes('Rotate it, then find how it reached the worker'), asks.at(-1)?.split('a key committed in the repo').length - 1],
   [true, 1]);
@@ -774,7 +838,7 @@ t('DS-1431 AC3 fileRead takes one plain read of one file, and nothing else',
 const bashReads = join(state, 'AA-76.log');
 writeFileSync(bashReads, init('sh1', repo)
   + toolUse('toolu_h1', 'Bash', { command: 'cat config/deploy.pem' }) + resultOf('toolu_h1', readFileSync(tracked, 'utf8')));
-scanSession({ stateDir: state, key: 'AA-76', session: 'sh1', log: bashReads, ask });
+scanSession({ stateDir: scratch('key-scan-sh1-'), key: 'AA-76', session: 'sh1', log: bashReads, ask });
 t('DS-1431 AC3 a committed key printed by cat (a path relative to the session\'s cwd) says it is committed',
   [asks.at(-1)?.includes('committed in the repo, not leaked to the worker'), asks.at(-1)?.includes('Bash `cat …`, a key committed in the repo')],
   [true, true]);
@@ -787,7 +851,7 @@ g('add', 'many');
 g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'many');
 writeFileSync(many, init('rd5', repo) + Array.from({ length: 25 }, (_, i) => toolUse(`toolu_m${i}`, 'Read', { file_path: join(repo, 'many', `k${i}.pem`) })
   + resultOf(`toolu_m${i}`, readFileSync(join(repo, 'many', `k${i}.pem`), 'utf8'))).join(''));
-const all = scanSession({ stateDir: state, key: 'AA-77', session: 'rd5', log: many, ask });
+const all = scanSession({ stateDir: scratch('key-scan-rd5-'), key: 'AA-77', session: 'rd5', log: many, ask });
 t('DS-1431 AC3 25 committed files read are each found committed', [all?.sources?.length, all?.sources?.every((s) => s.committed),
   asks.at(-1)?.includes('committed in the repo, not leaked to the worker')], [25, true, true]);
 
@@ -935,6 +999,7 @@ t('DS-1589 AC2 a session that read tests/test_env_secrets.mjs raises no ask',
   t('DS-1191 a committed key printed by grep, through a pipe or not, is committed, not leaked',
     [bash('grep -rn KEY tests', grepped), bash('grep -rn KEY tests | head -5', grepped), bash('grep -rn --color KEY tests', grepped.replace(FIXTURE, `\x1b[31m${FIXTURE}\x1b[m`))],
     [true, true, true]);
+  bash('grep -rn KEY tests', grepped, { stateDir: scratch('key-scan-first-') });
   t('DS-1191 and its ask says so', [asks.at(-1)?.includes('It is committed in the repo, not leaked to the worker'), asks.at(-1)?.includes('`, a key committed in the repo ("')], [true, true]);
   // The lookup reads a body as the namer does: its marks and escapes are no part of the key.
   const printedAs = (b, f) => pem(b).split('\n').map((l) => (l.startsWith('-----') ? l : f(l))).join('\n');
@@ -1085,6 +1150,86 @@ t('DS-1589 AC2 a session that read tests/test_env_secrets.mjs raises no ask',
     verdict(call('Bash', { command: 'grep -rn KEY tests' }, grepped) + line({ type: 'user', message: { role: 'user', content: `use ${REAL}` } }), { root: wt, repo: main }), false);
   t('DS-1191 a committed key in a log that does not say when its session began is unchecked', bash('grep -rn KEY tests', grepped, { began: null }), 'unchecked');
   t('DS-1191 no exposure line holds more of a key than its prefix', [FIXTURE, OLD, LEAK, REAL, keyBody.split('\n')[1]].some((k) => readFileSync(exposureLog(state), 'utf8').includes(k.slice(3, 12))), false);
+}
+
+// A string committed in the repo is asked about once, not once per session that read it.
+{
+  const STRIPE = `sk_test_${['51Hq', '7Wz2', 'Lk'].join('')}${'0'.repeat(15)}`;
+  t('DS-2097 AC1 a Stripe test key that ends in 15 zeros is no key, however long the rest is, quoted or before a written newline',
+    [STRIPE, `sk_test_${body}${body}${'0'.repeat(15)}`, `KEY: "${STRIPE}"`, `KEY=${STRIPE}\\nPORT=3000`].map(keyPrefixesIn), Array(4).fill([]));
+  t('DS-2097 AC1 a key with fewer zeros at its end, or followed by more than its body, is still one',
+    [`sk_live_${body}${'0'.repeat(6)}`, `sk_live_${body}:${'0'.repeat(15)}`, `sk_live_${body}-${'0'.repeat(15)}`].map(keyPrefixesIn), Array(3).fill(['sk_live_']));
+  const svix = [['MfKQ9r8GKYqr', 'TwjUPD8ILPZIo2LaLaSw'], ['5WbX5kEWLlfz', 'sGNjH64I8lOOqUB6e8FH'], ['plJ3nmyCDGBK', 'InavdOK15jsl']].map((p) => `whsec_${p.join('')}`);
+  t('DS-2097 AC2 the example secrets in Svix\'s documentation are no key; one that only starts as they do is',
+    [...svix, `${svix[0]}/Je4ZJEGP1QFb`, `new Webhook("${svix[0]}");`, `${svix[0]}x7`].map(keyPrefixesIn), [[], [], [], [], [], ['whsec_']]);
+
+  const top = scratch('key-scan-once-'), main = join(top, 'main');
+  const git = (...a) => execFileSync('git', ['-C', main, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { stdio: 'pipe' });
+  const commit = (file, text) => { writeFileSync(join(main, file), text); git('add', '.'); git('commit', '-qm', file); git('update-ref', 'refs/remotes/origin/main', 'HEAD'); };
+  const fake = (...p) => `sk-${['Z8x7C6', ...p].join('')}`;
+  const [ONE, TWO, LEAK] = [fake('v5B4n3', 'M2a1S9', 'd8F7g6'), fake('h5J4k3', 'L2q1W9', 'e8R7t6'), fake('y5U4i3', 'O2p1A9', 's8D7f6')];
+  mkdirSync(main);
+  git('init', '-q');
+  commit('one.txt', `KEY=${ONE}\n`);
+  commit('two.txt', `KEY=${TWO}\n`);
+  commit('k.pem', `${pem(bigBody)}\n`);
+  let n = 0;
+  // A worker's session that ran each of `calls`, [command, output]: what its scan returned, asked, said and logged.
+  const session = (stateDir, ...calls) => {
+    const key = `CC-${++n}`, path = join(stateDir, `${key}.log`), asked = [], said = [];
+    const rows = () => (existsSync(exposureLog(stateDir)) ? readFileSync(exposureLog(stateDir), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+    const before = rows().length;
+    writeFileSync(path, init(key, main) + calls.map(([command, text], i) => call('Bash', { command }, text, `c${i}`)).join(''));
+    const got = scanSession({ stateDir, key, session: key, log: path, repo: main, ask: (text) => { asked.push(text); return { id: n }; }, say: (text) => said.push(text) });
+    return { got, asked, said, rows: rows().slice(before) };
+  };
+  const own = () => scratch('key-scan-once-state-');
+  const quiet = own();
+  t('DS-2097 AC1 AC2 a session that read either raises no ask and logs no exposure',
+    [[STRIPE], svix].map((k) => { const s = session(quiet, ['cat ci.yml', k.join('\n')]); return [s.got, s.asked.length, s.rows.length]; }), Array(2).fill([null, 0, 0]));
+
+  const s = own();
+  const first = session(s, ['cat one.txt', `KEY=${ONE}`]);
+  t('DS-2097 AC4 a committed key never asked about is one ask, which says it is committed', [first.asked.length, first.asked[0]?.includes('It is committed in the repo, not leaked to the worker')], [1, true]);
+  const second = session(s, ['grep -rn KEY .', `one.txt:1:KEY=${ONE}`]);
+  t('DS-2097 AC3 another session that read it raises no ask, and the match is logged, with no ask on its line',
+    [second.got, second.asked.length, second.said.length, /already asked about.*"sk-"/.test(second.said[0] ?? ''), second.rows.map((r) => [r.session, r.prefixes, r.committed, r.asked_before, 'ask' in r])],
+    [null, 0, 1, true, [['CC-4', ['sk-'], true, true, false]]]);
+  const other = session(s, ['cat one.txt', `KEY=${ONE}`], ['grep -rn KEY .', `two.txt:1:KEY=${TWO}`]);
+  t('DS-2097 AC4 a different committed key of the same kind is still asked about, naming only where it was printed',
+    [other.asked.length, other.asked[0]?.split('the output of Bash').length - 1, other.said.length], [1, 1, 1]);
+  t('DS-2097 AC3 and is then known too', session(s, ['cat *.txt', `KEY=${ONE}\nKEY=${TWO}`]).asked.length, 0);
+  const leak = [session(s, ['printenv', `KEY=${LEAK}`]), session(s, ['printenv', `KEY=${LEAK}`]), session(s, ['cat one.txt; printenv', `KEY=${ONE}\nKEY=${LEAK}`])];
+  t('DS-2097 AC5 a key not in the repo is asked about in every session, alone or printed beside a known committed one',
+    leak.map((l) => [l.asked.length, l.asked[0]?.includes('Rotate it, then find how it reached the worker'), l.rows[0]?.committed]), Array(3).fill([1, true, false]));
+  t('DS-2097 AC3 a committed private key is asked about once, however the next session printed it',
+    [pem(bigBody), pem(bigBody).split('\n').map((l) => `k.pem:${l}`).join('\n'), JSON.stringify(pem(bigBody))].map((p) => session(s, ['cat k.pem', p]).asked.length), [1, 0, 0]);
+  const repoState = own(), batch = (...p) => { const d = join(repoState, 'batches', ...p); mkdirSync(d, { recursive: true }); return d; };
+  const [epic, nextEpic, done] = [batch('EP-1'), batch('EP-2'), batch('.done', 'EP-0')];
+  t('DS-2097 AC3 a key asked about by one batch of the repo, archived since or not, is known to its others and to the standing one',
+    [[epic, ONE], [nextEpic, ONE], [repoState, ONE], [done, TWO], [nextEpic, TWO]].map(([d, k]) => session(d, ['cat one.txt', `KEY=${k}`]).asked.length), [1, 0, 0, 1, 0]);
+  // An ask from before lines held marks: its line, and its session's log as `file` in `logs/`, read as far as ONE,
+  // TWO having come after that. -> how many asks a session that prints each of `keys` raises, and that line's marks
+  const older = (file, ...keys) => {
+    const d = own(), [key, id] = ['CC-old', 'old1'];
+    const read = init(id, main) + call('Bash', { command: 'cat one.txt' }, `KEY=${ONE}`), text = read + call('Bash', { command: 'cat two.txt' }, `KEY=${TWO}`, 'c9');
+    mkdirSync(join(d, 'logs'));
+    if (file) writeFileSync(join(d, 'logs', file), file.endsWith('.gz') ? gzipSync(text) : text);
+    writeFileSync(keyScanPath(d), JSON.stringify({ [id]: { key, bytes: Buffer.byteLength(read), prefixes: ['sk-'] } }));
+    addExposure(d, { at: BEGAN, key, session: id, prefixes: ['sk-'], committed: true, times: [BEGAN], ask: 1 });
+    const counts = keys.map((k) => session(d, ['cat it', `KEY=${k}`]).asked.length);
+    return [counts, JSON.parse(readFileSync(exposureLog(d), 'utf8').split('\n')[0]).marks?.length];
+  };
+  t('DS-2097 AC3 a key asked about before lines held marks is known by its session\'s log, set aside since or not; one that log printed after it was read is not',
+    [older('CC-old.log', ONE, TWO), older('CC-old.log.round1.gz', ONE, TWO)], Array(2).fill([[0, 1], 1]));
+  t('DS-2097 AC3 with that log gone, or another session\'s, it is asked about once more', [older(null, ONE, ONE), older('CC-other.log', ONE, ONE)], Array(2).fill([[1, 0], 0]));
+  let threw = false;
+  const failing = own(), failLog = join(failing, 'CC-0.log');
+  writeFileSync(failLog, init('CC-0', main) + call('Bash', { command: 'cat one.txt' }, `KEY=${ONE}`));
+  try { scanSession({ stateDir: failing, key: 'CC-0', session: 'CC-0', log: failLog, repo: main, ask: () => { throw new Error('locked'); } }); } catch { threw = true; }
+  t('DS-2097 AC4 an ask that could not be raised does not count as asked', [threw, session(failing, ['cat one.txt', `KEY=${ONE}`]).asked.length], [true, 1]);
+  const written = [readFileSync(exposureLog(s), 'utf8'), readFileSync(keyScanPath(s), 'utf8'), ...[first, second, other, ...leak].flatMap((r) => [...r.asked, ...r.said])].join('\n');
+  t('DS-2097 AC6 no ask or log line holds any of a matched value', [ONE, TWO, LEAK, bodyLines[1]].some((k) => written.includes(k.slice(3, 12))), false);
 }
 
 console.log(`key-scan: ${fails ? `${fails} failed` : 'all passed'}`);

@@ -34,8 +34,8 @@ where two repos at `cloud` name the same id, and with no id every ticket stays l
    path a cloud session can fetch it from. After it comes the `desk usage hook <installer>` block: it
    installs a user-level Stop hook and this computer's public usage key (the private half stays in
    `cloud-usage-key.json` beside the repo configs), so each desk cloud session pushes its usage,
-   encrypted, to `refs/desk-usage/`, and the pass collects it into the usage ledger and deletes the
-   ref. Another person who also starts this repo's sessions adds their own block to its environment,
+   encrypted, to a branch under `desk-usage/`, and the pass collects it into the usage ledger and
+   deletes the branch. Another person who also starts this repo's sessions adds their own block to its environment,
    after this one, and a re-run by either of you leaves the other's block in place.
 1a. **The environment's id.** §3b Cloud environment records it as `<name> (<env_… id>): <provides>`,
    or `(<id>, <id>)` where several logins each hold a copy. Claude Code refuses an `env_…` id on
@@ -100,7 +100,7 @@ where two repos at `cloud` name the same id, and with no id every ticket stays l
    and `--effort <level>` are passed to `claude --cloud`; a flag it refuses is named in a `NOTE` with
    the CLI's message and the session starts without it. The `PROBE` lines name the session's
    variables (names only), whether `~/.claude` exists and its settings files, and the usage window
-   keys it reports. The session pushes one commit to a `refs/desk-usage/` ref, and the smoke says
-   whether that started any workflow run or deployment, then deletes the ref; one it cannot delete
+   keys it reports. The session pushes one commit to a `desk-usage/` branch, and the smoke says
+   whether that started any workflow run or deployment, then deletes the branch; one it cannot delete
    is named with the command to delete it. Every run's result is kept as JSON at the `result` path
    it prints.

@@ -383,6 +383,7 @@ const asks = readAsks(f.state);
 t('AC2 needs-you: exactly one item', asks.length, 1);
 t('AC2 needs-you: it names the merges, the metric and the evidence',
   ['Merge pull request #5 from o/feat-x', 'feat: y (#6)', 'post-merge-revert', 'o__app T-REV was reverted after merging', 'revert PR #77', f.p.slice(0, 12)].filter((s) => !asks[0].text.includes(s)), []);
+t('DS-2107 AC2 the item and the revert PR\'s own body give the merge command that checks for a Codex seat', [asks[0].text, gh].map((s) => /Merge (?:it|this), pinned to its head \(node ~\/\.claude\/desk\/bin\/gate\.mjs may-arm (\S+) --merge --repo \S+ && gh pr merge \1 /.exec(s)?.[1]), ['77', '<n>']);
 t('AC2 state: the trip and the pin are kept', [readWatch(f.dir).judged[f.r].verdict, readWatch(f.dir).pinned?.pr, readWatch(f.dir).pinned?.commit], ['tripped', 77, f.p]);
 t('DS-1471 AC1 state: the rollback is kept as the pinned release going live again', readWatch(f.dir).rollbacks, [{ at: iso(T0 + 2 * H), to: f.p }]);
 t('AC2 lines: the pass says what it did', ['tripped', 'pinned the previous release', 'opened revert PR #77', 'raised a needs-you item'].filter((s) => !out.lines.some((l) => l.includes(s))), []);

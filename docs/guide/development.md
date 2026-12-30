@@ -48,7 +48,10 @@ worktree, the seconds waited, how many other runs wait, the one-minute load aver
 percentage and the compressed memory in GB (a reading that fails is left `null`). The log holds about two
 days; the test lock's `grant` and `gave-up` lines are kept 90 days, a file a day, in `lock-waits/` beside it. With the slot lease
 kind on, a run that fell back to the lock files names why in `fallback` (`store unreadable: …` or
-`broker failed: …`), and in `leases_unread` why it could not count the held leases there. A suite that fails
+`broker failed: …`), and in `leases_unread` why it could not count the held leases there. A worker's run that
+gave up on the lock is also kept, with its ticket, commit, suites and time, in
+`~/.desk-autopilot/machine/test-skips/<month>.jsonl`, beside its suite runs that finished: Gate 2 to 3 reads
+there how many tickets merged with suites given up on and never run locally. A suite that fails
 runs once more: passing then, the run passes, the suite's report shows its first run's failure, and
 the summary names it under `flaked:` (CI's `tests` job prints each shard's); failing again, the run
 fails with both runs printed. `test_compare_pass.sh` is never retried. `run.sh` finds every `tests/test_*.sh` and `tests/test_*.mjs` itself, so a new suite
@@ -74,7 +77,9 @@ reached for a real Windows program on WSL (it is not started, as under `run.sh`)
 directory and prints that directory and the `compare_pass.mjs diff` command that lists them again,
 in seconds and without replaying a suite. Both trees and every suite run side by side, as each pass
 suite gives its stand-in workers session ids of its own (`SID_SUFFIX` in `tests/pass_setup.sh`);
-`PASS_CMP_SERIAL=1`, or a base whose suites predate those ids, runs them one after the other. A base given as a
+`PASS_CMP_SERIAL=1`, or a base whose suites predate those ids, runs them one after the other.
+`PASS_CMP_JOBS=<n>` caps how many run at once. Desk's own `compare-pass` and `replay` host actions,
+which run beside workers, use a third of the computer's CPUs (at least 2) unless it is set. A base given as a
 commit is replayed once: its recording is cached under `${XDG_CACHE_HOME:-~/.cache}/desk-skills/compare-pass`
 (the 5 most recently used), keyed by the commit, the node, git and bash versions, the suites and
 `compare_pass.sh`, `compare_pass.mjs`, `suite_env.sh`, `lib/automount_path.sh` and the usage probe the recorder holds probe stamps

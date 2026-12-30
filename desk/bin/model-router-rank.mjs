@@ -48,9 +48,12 @@ const HARNESS = Object.freeze({ claude: 'claude-code' });
 const holds = (reasons) => reasons.filter((why) => why !== 'pool_unread');
 // Whether the effort of a route or a result is known: named, or of a model that takes none.
 const effortTold = (x) => x.effort !== null || x.missing?.effort === 'not_applicable';
+// How many of a route's tools and context nothing gives.
+const untold = (tools, context) => Number(!tools.length) + Number(context == null);
 
 // The routes of `models` (readModels) the person's plans cover, as model-router.mjs candidates, one for each route
-// id: where several records come to one, the least held. `handling` is the policy's, by provider.
+// id: where several records come to one, the least held, then the one with fewer of its tools and context unknown (a
+// login whose list could not be read keeps the record it had). `handling` is the policy's, by provider.
 //   -> [{ route, provider, model, harness, effort, tools, data_handling, context_tokens, evidence?,
 //         source: { route_id, model_id, effort, told (effortTold), held: [reason], windows } }]
 export function modelsCandidates({ routes }, handling = {}) {
@@ -64,7 +67,8 @@ export function modelsCandidates({ routes }, handling = {}) {
     for (const e of r.entitlements) {
       const spent = e.windows.some((w) => !w.stale && w.used != null && w.limit != null && w.used >= w.limit);
       const held = [...new Set([...holds(e.held), ...r.catalogue_held, ...(spent ? ['allowance_exhausted'] : []), ...(parseRoute(route) ? [] : ['route_unnamed'])])];
-      if (by.has(route) && by.get(route).source.held.length <= held.length) continue;
+      const had = by.get(route);
+      if (had && (had.source.held.length - held.length || untold(had.tools, had.context_tokens) - untold(r.tools, r.context)) <= 0) continue;
       by.set(route, { ...parts, route, tools: r.tools.map((t) => t.toLowerCase()), data_handling: handling[provider] ?? null, context_tokens: r.context,
         ...(e.expires_at ? { evidence: { verified_at: e.observed_at, expires_at: e.expires_at } } : {}),
         source: { route_id: r.id, model_id: r.model_id, effort: r.effort, told: effortTold(r), held, windows: e.windows } });
@@ -141,6 +145,17 @@ export function prepareRanking(loaded, data, { snapshot: seen = null, standing =
 }
 
 // ---- the ranking ----------------------------------------------------------------------------------
+// What an accepted build is expected to cost, by the rule at the top of this file, from one attempt's `gbp` (API price)
+// and `hours`, its plan's allowance `share` and its `chance`. A figure that is missing leaves null what needs it.
+//   -> { parts: { cash_gbp, allowance_gbp, time_gbp } of one attempt, per: (n) => n for each accepted build, score }
+export function expectedCost({ gbp, hours, share, chance }, { value_of_time_gbp_per_hour: value, allowance_rate: rate }) {
+  const parts = { cash_gbp: 0, allowance_gbp: rate == null || gbp == null || share == null ? null : rate * share * gbp,
+    time_gbp: value == null || hours == null ? null : value * hours };
+  // A route none of whose builds passed first time has no expected cost, and comes after every one that has.
+  const per = (n) => (n == null || !chance ? null : n / chance);
+  return { parts, per, score: per(parts.allowance_gbp == null || parts.time_gbp == null ? null : parts.cash_gbp + parts.allowance_gbp + parts.time_gbp) };
+}
+
 // One route's score at difficulty `level`, with what it is made of, and which of its figures are missing.
 function scoreOf(ready, route, { level, kind }) {
   const { data, economics, now } = ready;
@@ -151,14 +166,9 @@ function scoreOf(ready, route, { level, kind }) {
   const chance = c?.chance ?? null;
   const missing = Object.entries({ coding_index, price: price?.gbp, time: time_s, allowance: allowance.share, chance }).filter(([, v]) => v == null).map(([k]) => k);
   const hours = time_s == null ? null : time_s / 3600;
-  const { value_of_time_gbp_per_hour: value, allowance_rate: rate } = economics;
-  const parts = { cash_gbp: 0, allowance_gbp: rate == null || price?.gbp == null || allowance.share == null ? null : rate * allowance.share * price.gbp,
-    time_gbp: value == null || hours == null ? null : value * hours };
-  // A route none of whose builds passed first time has no expected cost, and comes after every one that has.
-  const per = (n) => (n == null || !chance ? null : n / chance);
-  const total = parts.allowance_gbp == null || parts.time_gbp == null ? null : parts.cash_gbp + parts.allowance_gbp + parts.time_gbp;
+  const { parts, per, score } = expectedCost({ gbp: price?.gbp, hours, share: allowance.share, chance }, economics);
   return {
-    route, score: per(total), missing,
+    route, score, missing,
     attempt: { ...parts, hours },
     expected: { attempts: per(1), gbp: per(parts.allowance_gbp == null ? null : parts.cash_gbp + parts.allowance_gbp), hours: per(hours) },
     chance: c ? { value: c.chance, status: c.status, tickets: c.tickets, accepted: c.accepted, minimum: c.minimum, from: c.from, to: c.to } : null,

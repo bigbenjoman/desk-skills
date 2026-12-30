@@ -11,9 +11,10 @@ import { fileURLToPath } from 'node:url';
 import { CODEX_MODEL, SANDBOX_CONFIG, codexExec } from '../desk/bin/codex-exec.mjs';
 import { spawnLine } from '../desk/bin/phase0-report.mjs';
 import { endProcs, processRows, recordExit, startsSession, stopsFile, supersededBy, workerProcs, writeStopRow } from '../desk/bin/worker-stop.mjs';
-import { CODEX_EFFORT, exitReason, outcome, parkQuestion, preflightPlan, preflightVerdict, runUsage, verdictLines, withCodexSessions, workerArgs, workerEnv } from '../desk/bin/codex-worker.mjs';
+import { CODEX_EFFORT, askedIn, exitReason, outcome, overCap, parkQuestion, preflightPlan, preflightVerdict, runUsage, verdictLines, withCodexSessions, workerArgs, workerEnv } from '../desk/bin/codex-worker.mjs';
 import { runFacts, sessionLine } from '../desk/bin/usage-ledger.mjs';
-import { codexUsageEvent, spawnEvent } from '../desk/bin/worker-cost.mjs';
+import { codexSession, codexUsageEvent, spawnEvent } from '../desk/bin/worker-cost.mjs';
+import { jsonEvents } from '../desk/bin/jsonl-rows.mjs';
 import { endedNormally, errorSubtype, workerMarkers } from '../desk/bin/harvest.mjs';
 import { repoSubscription } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
@@ -147,7 +148,7 @@ if (prompt.startsWith('This is a sandbox check')) {
     cp.execSync(cmd, { shell: '/bin/sh' });
   }
 } else fs.appendFileSync('src.txt', 'fixed\\n');
-fs.writeFileSync(last, 'changed src.txt');
+fs.writeFileSync(last, ctl.STUB_FINAL || 'changed src.txt');
 `);
 chmodSync(join(stubDir, 'codex'), 0o755);
 
@@ -171,10 +172,10 @@ writeFileSync(join(dir, 'subscriptions.md'), `| Tool | Name | Folder | Rule |\n|
 const repoConfig = join(dir, 'repo.md');
 writeFileSync(repoConfig, '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/widgets` |\n| Default branch | `main` |\n');
 const runEnv = { ...gitEnv, DESK_CONFIG: repoConfig, PATH: `${stubDir}:${process.env.PATH}`, DESK_SUBSCRIPTIONS: join(dir, 'subscriptions.md'), ...SECRETS };
-const worker = (cmd, ctl = {}, more = []) => {
+const worker = (cmd, ctl = {}, more = [], env = {}) => {
   writeFileSync(stubCtl, j(ctl));
   return spawnSync(process.execPath, [join(BIN, 'codex-worker.mjs'), cmd, '--ticket', 'DS-1', '--wt', wt, '--codex-home', codexHome, '--state', state, ...more],
-    { env: runEnv, cwd: wt, encoding: 'utf8' });
+    { env: { ...runEnv, ...env }, cwd: wt, encoding: 'utf8' });
 };
 const lastCall = () => { const call = JSON.parse(readFileSync(stubLog, 'utf8').trim().split('\n').pop()); call.args = [call.args[0], ...call.args.slice(call.args.indexOf('--sandbox'))]; return call; };
 
@@ -198,6 +199,19 @@ const lastCall = () => { const call = JSON.parse(readFileSync(stubLog, 'utf8').t
   t('its command line carries the session id, so queue.mjs stop finds it', startsSession(`node ${BIN}/codex-worker.mjs run --ticket DS-1 --session-id sid-1 --branch b`, 'sid-1'), true);
   t('DS-1304 AC4 its patch names the subscription\'s number and plan, and the PR title', j([park.codex_patch?.n ?? null, 'plan' in (park.codex_patch ?? {}), park.codex_patch?.title, 'fix_pr' in (park.codex_patch ?? {})]), j([1, true, 'feat: DS-1 Codex build', false]));
   t('DS-1304 its patch names the commit the attempt started from, so only its own commit is taken for one', park.codex_patch?.start, head);
+  git(wt, 'checkout', '--', 'src.txt');
+}
+
+// DS-2104 AC6: a build that stops on a question parks with it, and its changes are never published.
+{
+  const ask = 'Two fixes hold: retry the read, or lock the file. Which one?';
+  const r = worker('run', { STUB_FINAL: `Reproduced it 3 times in 10.\n\nAUTOPILOT_PARK: ${ask}\n` });
+  const park = JSON.parse(readFileSync(join(state, 'parks', 'DS-1.json'), 'utf8'));
+  t('DS-2104 AC6 a build that ends on a question parks with that question, with nothing to publish',
+    j([r.status, park.question.startsWith(ask), 'codex_patch' in park, 'codex_wait' in park, workerMarkers(r.stdout).map(([k, v]) => [k, v.startsWith(ask)])]), j([0, true, false, false, [['AUTOPILOT_PARK', true]]]));
+  t('DS-2104 AC6 only a question on the last line is one', j([askedIn('AUTOPILOT_PARK: x?\nThen I fixed it.'), askedIn('I print AUTOPILOT_PARK: x?'), askedIn('done'), askedIn('AUTOPILOT_PARK:'), askedIn('AUTOPILOT_DONE: x'), askedIn(null)]), j(Array(6).fill(null)));
+  const dressed = ['`AUTOPILOT_PARK: x?`', '- AUTOPILOT_PARK: x?', '> AUTOPILOT_PARK: x?', '**AUTOPILOT_PARK: x?**', '- **`AUTOPILOT_PARK: x?`**', '```\nAUTOPILOT_PARK: x?\n```', '```text\nAUTOPILOT_PARK: x?\n```\n\n', 'AUTOPILOT_PARK: x?\r\n'];
+  t('DS-2104 AC6 a question in backticks, bold, a bullet, a quote or a code fence is still one', j(dressed.map((d) => askedIn(`Found it.\n\n${d}`))), j(dressed.map(() => 'x?')));
   git(wt, 'checkout', '--', 'src.txt');
 }
 
@@ -352,6 +366,31 @@ const waitFor = async (pred, ms = 10_000) => { for (const until = Date.now() + m
   t('DS-1912 AC3 no session log is unknown with the reason, never zero, for a patch and a failure', j([{}, { STUB_FAIL: 'panic' }].map((ctl, i) => used(build(`u-5${i}`, ctl).line))),
     j(Array(2).fill(j([null, null, 'Codex left no session log for the run']))));
   t('DS-1912 AC3 and so is one with no totals', used(build('u-6', { ...ran, STUB_TOKENS: [null] }).line), j([null, null, 'the run\'s Codex session log holds no token totals']));
+
+  // DS-2092: what the model router's start check reads, and what a trial attempt's preflight is charged.
+  const session = (out) => { const { models, started, end } = codexSession(jsonEvents(out)); return [models, started, end]; };
+  t('DS-2092 AC3 the log names the model Codex\'s own session log names, and how the run ended', j([session(a.r.stdout), session(f.r.stdout)]), j([[[CODEX_MODEL], true, 'patch'], [[CODEX_MODEL], true, 'failed']]));
+  t('DS-2092 AC3 another model it names is said too', j(session(build('u-9', { STUB_ROLLOUT: { model: 'gpt-9-nova' } }).r.stdout).slice(0, 2)), j([['gpt-9-nova'], true]));
+  const costOf = (r) => /^\[preflight\] cost=(\S+)/m.exec(r.stdout)?.[1];
+  writeFileSync(join(codexHome, '.desk-model-mismatch'), 'blocked');
+  t('DS-2092 on a blocked login codex never ran either, and its preflight cost nothing', j([session(worker('run').stdout), costOf(worker('preflight', {}, ['--probe', 'true']))]), j([[[], false, 'failed'], '0']));
+  rmSync(join(codexHome, '.desk-model-mismatch'), { force: true });
+  writeFileSync(join(codexHome, '.desk-slow-starts'), j({ count: 3, at: Date.now(), until: Date.now() + 600_000, slug: null }));
+  t('DS-2092 a run its login\'s hold kept from starting says codex never ran', j(session(worker('run').stdout)), j([[], false, 'held']));
+  t('DS-2092 a preflight that made no call cost nothing', costOf(worker('preflight', {}, ['--probe', 'true'])), '0');
+  rmSync(join(codexHome, '.desk-slow-starts'));
+  t('DS-2092 AC2 one that did says what its call cost, passed or not, and unknown where no log says', j([worker('preflight', some, ['--probe', 'true']), worker('preflight', { ...some, STUB_BREAK: 'EDIT' }, ['--probe', 'true']), worker('preflight', {}, ['--probe', 'true'])].map(costOf)), j(['0.006', '0.006', 'unknown']));
+
+  // DS-2104 AC3: a start with a spend cap ends codex once the run has spent it, and waits on the person.
+  const costly = { ...ran, STUB_TOKENS: [count(400000, 240000, 3000, 300000)], STUB_SLEEP: 60 };
+  const c = worker('run', costly, ['--session-id', 'u-8'], { AUTOPILOT_BUDGET_USD: '0.1' });
+  const cp = JSON.parse(readFileSync(join(state, 'parks', 'DS-1.json'), 'utf8'));
+  t('DS-2104 AC3 a run past its cap is ended, its park naming what it spent and nothing to publish',
+    j([c.status, /^DS-1 stopped at its spend cap: it has spent \$\d+\.\d\d of \$0\.1\. Its changes so far are uncommitted in /.test(cp.question), 'codex_patch' in cp, 'codex_wait' in cp, readExit().reason, workerMarkers(c.stdout).map(([k]) => k)]),
+    j([0, true, false, false, 'budget', ['AUTOPILOT_PARK']]));
+  t('DS-2104 AC3 only a priced run under its cap goes on, and one with no cap or no tokens yet',
+    j([overCap({ tokens: {}, usd: 39.99 }, 40), overCap({ tokens: {}, usd: 90 }, NaN), overCap({ tokens: null, usd: null }, 40), overCap({ tokens: {}, usd: 40 }, 40), overCap({ tokens: {}, usd: null, why: 'no price' }, 40)]),
+    j([null, null, null, 'it has spent $40.00 of $40', 'what it has spent cannot be priced against its $40 cap (no price)']));
 
   // Session logs of one worktree, begun at the given minute: read by when each run started.
   const other = join(dir, 'codex-other');

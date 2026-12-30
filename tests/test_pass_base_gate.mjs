@@ -132,7 +132,7 @@ const fiveMerged = byKey(...['T-1', 'T-2', 'T-3', 'T-4', 'T-5'].map((k) => merge
   t('an open child PR is waited on while a merge driver runs', j([lines(waitDriver), pending(waitDriver)]), j([['BASE GATE: waits on T-2 (PR #2) merging into feat/x'], true]));
   t('each child PR\'s state is read once, in order', j(waitDriver.filter((a) => a.type === 'pr-state').map((a) => a.pr)), '[1,2]');
   const noDriver = drive(snap({ tickets: open }, { settled: true, driverLive: false }), { 'pr-state': (a) => (a.pr === 2 ? 'OPEN' : 'MERGED') });
-  t('and put to the person when none runs', lines(noDriver, 'report')[0], 'BASE GATE: waits on T-2 (PR #2) merging into feat/x, and no merge driver is running: merge them');
+  t('and put to the person when none runs', lines(noDriver, 'report')[0], 'BASE GATE: waits on T-2 (PR #2) merging into feat/x, and no merge driver is running: merge them, each pinned to its head (node ~/.claude/desk/bin/gate.mjs may-arm <n> --merge --repo o/r && gh pr merge <n> --repo o/r --match-head-commit <sha>)');
   const closed = drive(snap({ tickets: open }, { settled: true }), { 'pr-state': (a) => (a.pr === 2 ? 'CLOSED' : 'MERGED') });
   t('a closed child PR cannot merge, and is not waited on', j([lines(closed, 'report'), pending(closed)]), j([['BASE GATE: not run, since T-2 (PR #2 closed without merging) cannot merge into feat/x: requeue or drop it'], false]));
   const all = drive(snap({ tickets: byKey(merged('T-1'), merged('T-2')) }, { settled: true }));
@@ -145,7 +145,7 @@ const fiveMerged = byKey(...['T-1', 'T-2', 'T-3', 'T-4', 'T-5'].map((k) => merge
   const passed = (fields = {}) => ({ state: 'passed', sha: HEAD, pr: 50, ready: true, slice: { n: 1, keys: ['T-1'], of: 6, last: false }, ...fields });
   const one = byKey(merged('T-1'));
   const ok = drive(snap({ tickets: one, gate: passed(), promotion: { pr: 50, url: 'https://x/50' } }));
-  t('a passed gate with its PR ready says so', j([lines(ok), pending(ok)]), j([['BASE GATE: passed on feat/x at aaaaaaaaaaaa (slice 1: 1 of 6 children): every acceptance spec, Typecheck, Lint and Unit tests. Promotion PR #50 is ready for review: https://x/50 (merging it is yours)'], false]));
+  t('a passed gate with its PR ready says so', j([lines(ok), pending(ok)]), j([['BASE GATE: passed on feat/x at aaaaaaaaaaaa (slice 1: 1 of 6 children): every acceptance spec, Typecheck, Lint and Unit tests. Promotion PR #50 is ready for review: https://x/50 (merging it is yours, pinned to its head: node ~/.claude/desk/bin/gate.mjs may-arm 50 --merge --repo o/r && gh pr merge 50 --repo o/r --match-head-commit <sha>)'], false]));
   t('and asks gh nothing about its PR', types(ok).includes('pr-draft'), false);
   const two = byKey(merged('T-1'), merged('T-2'));
   const redraft = drive(snap({ tickets: two, gate: passed() }));
@@ -166,7 +166,7 @@ const fiveMerged = byKey(...['T-1', 'T-2', 'T-3', 'T-4', 'T-5'].map((k) => merge
   const parked = { key: 'T-9', state: 'parked', park: { question: 'q' } };
   const slice = drive(snap({ tickets: byKey(merged('T-1'), parked), gate: passed() }));
   t('a parked child is named as not in the slice, before the gate\'s own line', j(lines(slice)), j(['BASE GATE: not in this slice: T-9 (parked: q)',
-    'BASE GATE: passed on feat/x at aaaaaaaaaaaa (slice 1: 1 of 6 children): every acceptance spec, Typecheck, Lint and Unit tests. Promotion PR #50 is ready for review: https://github.com/o/r/pull/50 (merging it is yours)']));
+    'BASE GATE: passed on feat/x at aaaaaaaaaaaa (slice 1: 1 of 6 children): every acceptance spec, Typecheck, Lint and Unit tests. Promotion PR #50 is ready for review: https://github.com/o/r/pull/50 (merging it is yours, pinned to its head: node ~/.claude/desk/bin/gate.mjs may-arm 50 --merge --repo o/r && gh pr merge 50 --repo o/r --match-head-commit <sha>)']));
   const stoppedLast = drive(snap({ tickets: byKey(merged('T-1'), merged('T-2'), parked), gate: passed() }, { settled: true }));
   t('a stopped last slice, once its ready PR goes back to draft, says the PR stays draft', lines(stoppedLast, 'report')[0],
     'BASE GATE: the last slice is not run, since 1 child(ren) did not finish: T-9 (parked: q). The base is checked as a whole once every child has merged into feat/x; promotion PR #50 stays draft');
