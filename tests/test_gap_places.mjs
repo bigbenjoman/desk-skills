@@ -85,7 +85,9 @@ t('not on another PR of that ticket\'s', read({ ...cloud({ opener: 'session' }),
   t('DS-2056 AC2 ahead of desk\'s own, which the pass works after it', of([by('me', B), theirs], gates('approval')), want);
   t('a gate counting desk\'s own review reads that one, as desk\'s', of([by('me', B)], gates('approval')), j({ body: body(B) }));
   t('another account\'s with no gap leaves desk\'s', of([by('me', B), clean(BOT)], gates('verdict', BOT), status()), j({ body: body(B) }));
-  t('one no red gate reads is not read', of([clean('me'), theirs], gates('approval'), status()), j({ body: clean('me').body }));
+  const green = { ...status(), checks: [{ name: GATE, status: 'completed', conclusion: 'success', runId: '9' }] };
+  t('one no red gate reads is not read', of([clean('me'), theirs], gates('approval'), green), j({ body: clean('me').body }));
+  t('DS-2076 AC2 one an approval gate reads is, whatever its error line says', of([clean('me'), theirs], gates('approval'), status()), want);
   t('nor one §4 Gate reviewers does not name, whose gate then counts gaps nobody listed', of([clean('me'), theirs], gates('approval', 'other-bot')), j({ body: clean('me').body, missing: GATE }));
   t('nor any by a status read at another head, or for another PR', j([status([COUNTED], A), { ...status([COUNTED]), pr: 8 }].map((s) => of([clean('me'), theirs], gates('approval'), s))), j([1, 2].map(() => j({ body: clean('me').body }))));
   t('DS-2056 AC3 with the PR unread, a gate that counts gaps is named for the worker to read', of(null, gates('approval')), j({ body: null, missing: GATE }));
