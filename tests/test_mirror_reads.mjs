@@ -215,6 +215,15 @@ function mirror(name, prs, { beat = 10000, on = true, synced = 30000, daemon = t
     [GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, state: paged, read: live({ rollup: [lint(1, 'FAILURE')] }) }).line,
       GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, state: paged, read: live({ rollup: [lint(1, 'FAILURE'), { name: 'test', workflowName: 'ci', status: 'COMPLETED', conclusion: 'FAILURE' }] }) }).line],
     [`ok\t${sha}`, 'changed\tci / test failed']);
+  // The required checks the gate judged passed (its checksPassed, passed as the state's `passed`).
+  const test = (id, status, conclusion = null) => ({ name: 'test', workflowName: 'ci', status, conclusion, detailsUrl: `https://github.com/acme/widgets/actions/runs/${id}/job/${id}` });
+  const judged = (passed, ...rollup) => GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, state: { sha, review: 'APPROVED', failed: [], passed }, read: live({ rollup }) }).line;
+  t('DS-2111 AC7 a required check that had passed, queued or running again at the same head: not merged, naming it',
+    [judged(['test'], test(1, 'QUEUED')), judged(['test'], test(1, 'IN_PROGRESS')), judged(['test'], test(1, 'COMPLETED', 'SUCCESS'), test(2, 'QUEUED'))],
+    ['changed\ttest is queued or running again', 'changed\ttest is queued or running again', 'changed\ttest is queued or running again']);
+  t('DS-2111 AC7 still passed on its latest run, or a check that is not required running: merged',
+    [judged(['test'], test(1, 'IN_PROGRESS'), test(2, 'COMPLETED', 'SUCCESS')), judged(['test'], test(1, 'COMPLETED', 'SUCCESS'), { name: 'docs', workflowName: 'ci', status: 'QUEUED', conclusion: null }), judged([], test(1, 'QUEUED'))],
+    [`ok\t${sha}`, `ok\t${sha}`, `ok\t${sha}`]);
   // A promotion or epic PR's merge passes the target its gate read (--base): GitHub pins a merge to its
   // head, never to its target, so one retargeted since is not merged into.
   t('AC4 a promotion or epic PR still targeting the branch its gate read merges; one retargeted since does not',

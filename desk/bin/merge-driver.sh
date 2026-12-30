@@ -2940,12 +2940,13 @@ EOF_RESOLVE
   # the call log marks `confirm`. Already merged on GitHub since the gate read it: someone else merged it,
   # so the merge log names them as GitHub does (`github <login>`, `unknown` where it names none) at the
   # head GitHub merged, and nothing is merged here. Open at another head than the gate read, or at it but
-  # a draft, closed, its review decision changed or a check failed since the state this loop read
-  # (pr_state): not merged on that verdict. GitHub pins a merge to its head, never to its target, so the
-  # read also checks the PR still targets the branch its gate read (--base): one retargeted since is not
-  # merged into. Unread: a verdict that rests on the mirror's copy (the gate's `read`, or mirror reads
-  # on), or a promotion or epic PR whose target went unread, is never merged on alone, so it waits;
-  # otherwise it merges as before, pinned to the head the gate read.
+  # a draft, closed, its review decision changed, a check failed, or a required one the gate judged passed
+  # queued or running again, since the state this loop read (pr_state): not merged on that verdict. GitHub
+  # pins a merge to its head, never to its target, so the read also checks the PR still targets the branch
+  # its gate read (--base): one retargeted since is not merged into. Unread: a verdict that rests on the
+  # mirror's copy (the gate's `read`, or mirror reads on), or a promotion or epic PR whose target went
+  # unread, is never merged on alone, so it waits; otherwise it merges as before, pinned to the head the
+  # gate read.
   # A merge it gives up here closes its claim (a `failed` event), so the claim neither holds off another
   # merger nor credits this driver with a merge someone else makes meanwhile.
   # The checks already failed are the ones the gate judged (its checksFailed), not the loop's list, which
@@ -2954,7 +2955,7 @@ EOF_RESOLVE
   # goes in on stdin, as it can outgrow an argument (a PR's whole file list); no state built, no merge.
   local cst
   cst=$(printf '%s' "$g" | jq -c --arg p "$pst" '(if $p == "" then {review: (.reviewDecision // "")} else ($p | fromjson) end)
-    + (if (.checksFailed | type) == "array" then {failed: .checksFailed} else {} end)' 2>/dev/null)
+    + (if (.checksFailed | type) == "array" then {failed: .checksFailed} else {} end) + {passed: (.checksPassed // [])}' 2>/dev/null)
   if [ -z "$cst" ]; then
     lease_free "$n"; unit_done 0; merge_unclaim "$n" "$sha" "$key" "the state to confirm the merge against could not be built"
     log "#$n at ${sha:0:9}: the state its confirming read compares with could not be built — not merging it this loop"; next_release "$n"; return 1

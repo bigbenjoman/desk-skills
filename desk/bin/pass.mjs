@@ -510,6 +510,7 @@ import {
   parseStateChecks,
   prFilesAt,
   readWorkflows,
+  requiredPasses,
   routinePerm,
   runnerFault,
   staleTriggers,
@@ -8211,7 +8212,7 @@ function readPrStatus(n, { finished = null, unread = null, gone = null, failed =
   // The mirror in shadow (mirror/shadow.mjs): an open PR's live read compared with the mirror's copy
   // and logged; the status below is still the live read's. The tick's read is not live: it may predate
   // the mirror's copy, which would read as a mismatch the mirror's age does not explain.
-  if (live) shadowRead({ repo: GH_REPO, n, reader: 'pass', view: v, normalise: normaliseRollup });
+  if (live) shadowRead({ repo: GH_REPO, n, reader: 'pass', view: v, normalise: normaliseRollup, latest: latestPerCheck, passes: requiredPasses });
   return statusOfView(v, n, { handle: conflictHandle, cleanRow: () => E.configValue('clean-verdict') });
 }
 // The workflows at a ref (a head sha or a branch), read once a pass, and once per commit across passes
