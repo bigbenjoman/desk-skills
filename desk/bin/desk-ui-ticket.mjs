@@ -75,10 +75,10 @@ function fromPass(t, ps) {
 }
 // A read from GitHub as a pr_status: the last pass's copy where it was at this head (its reruns, reopen
 // and behind readings are of that head), with what GitHub says now over it. At another head its author and its
-// reviewers' answers still hold, which say whose step the PR is (step-owner.mjs).
-const statusOf = ({ pr, rollup }, recorded) => ({ ...(recorded?.head && recorded.head === pr.head ? recorded : recorded?.author ? { author: recorded.author, answers: recorded.answers } : {}),
+// reviewers' answers still hold, which say whose step the PR is (step-owner.mjs). Its `at` is this read's.
+const statusOf = ({ at, read: { pr, rollup } }, recorded) => ({ ...(recorded?.head && recorded.head === pr.head ? recorded : recorded?.author ? { author: recorded.author, answers: recorded.answers } : {}),
   state: pr.state, isDraft: pr.draft, mergeable: pr.mergeable, mergeState: pr.merge_state, reviewDecision: pr.review, head: pr.head, base: pr.base, merged_at: pr.merged_at, url: pr.url,
-  checks: statusChecks(rollup) });
+  checks: statusChecks(rollup), at: new Date(at).toISOString() });
 
 // The GitHub mirror's last copy of PR `n` of `repo` (owner/name), whatever its age, as gh pr view's
 // answer, with when it was fetched (epoch ms): { view, at }, or null where the mirror holds none.
@@ -99,7 +99,7 @@ export function makePrReader({ gh = runGh, now = Date.now } = {}) {
   const idOf = (t) => `${t.gh_repo}#${t.pr.number}`;
 
   // A PR read as gh pr view gives it, as the tab's answer: read from GitHub at `at`.
-  const fromRead = ({ at, read }, kinds, recorded, verdict) => ({ ...shape(read, kinds, verdict(statusOf(read, recorded))), source: 'github', as_of: new Date(at).toISOString(), note: null });
+  const fromRead = ({ at, read }, kinds, recorded, verdict) => ({ ...shape(read, kinds, verdict(statusOf({ at, read }, recorded))), source: 'github', as_of: new Date(at).toISOString(), note: null });
 
   // A preload's PR, with no gh: the newer of the read held, at any age, and the mirror's last copy; the
   // last pass's where neither is held, or where it recorded another head after both.

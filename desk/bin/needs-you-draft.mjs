@@ -5,12 +5,16 @@
 // names what it found and offers a worker to fix it, never another review; still off the head, it names
 // both commits.
 import { onUnlessOff } from './config-schema.mjs';
+import { openVerdicts, placesOn } from './counted-gate.mjs';
 import { repoConfigValue, repoConfigValues, repoDirs, repoGateReviewers, repoPermission, repoVerdictLogins } from './desk-env.mjs';
 import { ghRepoOf } from './desk-q-model.mjs';
 import { draftHoldNow, holdCmd, overWords, refOf } from './draft-hold.mjs';
-import { UNFETCHED, acceptedGaps, relistFix, relistedAt, repoLevers, unlistedIn, unreadableIn, verdictReviewAt } from './fix-tries.mjs';
+import { UNFETCHED, acceptedGaps, personReviewFix, quoteVerdicts, relistFix, relistedAt, repoLevers, unlistedIn, unreadableIn, verdictReviewAt } from './fix-tries.mjs';
 import { gapPlacesAt, gateRows, ticketCarryIn } from './gap-places.mjs';
+import { evaluateGate, stateFailing } from './gate.mjs';
 import { andList } from './needs-you-contract.mjs';
+import { verdictHandle } from './pass/shared.mjs';
+import { externalReview } from './review-threads.mjs';
 import { DESK_REVIEW_CLEAN, parseVerdict, verdictAtHead } from './undraft.mjs';
 
 // The item of a PR the person put back to draft (draft-hold.mjs heldDraft) in GitHub repo `repo`. One held
@@ -45,13 +49,50 @@ export function draftReviewOf(r, t, reads) {
 
 // The places a fix on ticket t's PR takes its gap lists from (gap-places.mjs gapPlacesAt), from `v`, the PR
 // as GitHub has it now with its base and reviews (null unread), and `accepted`, the gaps the person
-// accepted there, where `v` holds its comments, and `workerMay` the repo's §3 grants. null where config §3b "Review: gap place lists" is off.
+// accepted there, where `v` holds its comments, `workerMay` the repo's §3 grants, and `personGaps`, whether every gap
+// is the person's, §3 autopilot-judgement not being yes. null where config §3b "Review: gap place lists" is off.
 export function gapPlacesOf(r, t, v) {
   if (!onUnlessOff(repoConfigValue(r.slug, 'gap-places'))) return null;
   const logins = repoVerdictLogins(r.slug);
-  const carry = ticketCarryIn(repoDirs(r.slug).root, t, v, () => repoLevers(r.slug));
-  const gates = gateRows((id) => repoConfigValues(r.slug, id), () => repoGateReviewers(r.slug));
-  return { ...gapPlacesAt(t, v, { logins, carry, gates }), accepted: acceptedGaps(t, v, { logins }), workerMay: (row) => repoPermission(r.slug, row) === 'yes' };
+  return { ...gapPlacesAt(t, v, { logins, carry: carryOf(r, t, v), gates: gatesOf(r) }), accepted: acceptedGaps(t, v, { logins }), workerMay: workerMayIn(r), personGaps: judgementOf(r) !== 'yes' };
+}
+const judgementOf = (r) => repoPermission(r.slug, 'autopilot-judgement');
+const carryOf = (r, t, v) => ticketCarryIn(repoDirs(r.slug).root, t, v, () => repoLevers(r.slug));
+const gatesOf = (r) => gateRows((id) => repoConfigValues(r.slug, id), () => repoGateReviewers(r.slug));
+const workerMayIn = (r) => (row) => repoPermission(r.slug, row) === 'yes';
+
+// The person's extra try `fix` on ticket t's PR, quoting in full every open verdict its red review gates read, as
+// the pass's own tries do (fix-tries.mjs quoteVerdicts): { fix }, or { error } where one is red and the PR's
+// reviews could not be read, as the try would then leave part of the verdict out. `read()` gives the PR as GitHub
+// has it now with its base, reviews and comments, { v, err }, and is asked only where a review gate is red.
+export function quoteOpenVerdicts(r, t, fix, read) {
+  const s = t.pr_status, gates = gatesOf(r);
+  const red = Number(s?.pr) === Number(t.result?.pr) ? stateFailing(evaluateGate(s.checks ?? [], gates).failing, gates.stateChecks).find((x) => ['verdict', 'approval', 'external'].includes(x.kind)) : null;
+  if (!red) return { fix };
+  const { v, err } = read();
+  const head = v?.headRefOid;
+  if (!head || !Array.isArray(v.reviews)) return { error: `its "${red.name}" check is red, and the review it reads could not be read from GitHub${err ? ` (${err})` : ''} to quote it in full, so nothing was sent and it stays on your list` };
+  const logins = repoVerdictLogins(r.slug), handle = verdictHandle(t, t.result.pr, logins, v.reviews);
+  // Desk's verdict on an older commit that still holds at the head, where it has none at the head itself.
+  const from = verdictAtHead(v.reviews, handle, head, DESK_REVIEW_CLEAN, carryOf(r, t, v)).carried;
+  const old = from ? verdictReviewAt(v.reviews, handle, from) : null;
+  const carried = old ? { id: old.id, login: old.author?.login, at: null, verdict: parseVerdict(old.body), body: old.body } : null;
+  const payload = { data: { repository: { pullRequest: { headRefOid: head, reviews: { nodes: v.reviews } } } } };
+  const opens = openVerdicts({ ...s, head }, gates, { head, reviews: v.reviews, handle, reviewers: gates.reviewers, carried }, { clean: repoConfigValue(r.slug, 'clean-verdict'), external: (login) => externalReview(payload, login) });
+  const places = placesOn({ gapPlaces: onUnlessOff(repoConfigValue(r.slug, 'gap-places')), judgement: judgementOf(r), workerMay: workerMayIn(r) });
+  // A review gate blocks on P2s too, so none is said to be left out.
+  const whole = fix.kind === 'review' ? { ...fix, all_p2: true } : fix;
+  return { fix: quoteVerdicts({ call: 'requeue', fix: whole }, opens, () => acceptedGaps(t, v, { logins }), places).fix };
+}
+
+// The person's extra try at the review findings ticket t's stuck reason `why` quotes: { fix }, or { error }, why
+// nothing is sent. `read`: quoteOpenVerdicts'.
+export function personTry(r, t, why, read) {
+  const pr = t.result.pr;
+  const fix = personReviewFix(t, { pr, head: t.pr_status?.head, why, places: gapPlacesOf(r, t, read().v) });
+  if (!fix) return { error: `PR #${pr}'s stuck reason quotes no review finding, so nothing was sent.` };
+  const quoted = quoteOpenVerdicts(r, t, fix, read);
+  return quoted.error ? { error: `PR #${pr}: ${quoted.error}.` } : quoted;
 }
 
 // A review's own page on GitHub, which the mirror's copy of it holds, or its PR's where that could not be read.

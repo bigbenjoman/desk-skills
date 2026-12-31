@@ -349,6 +349,29 @@ execFileSync('git', ['init', '-q', '-b', 'main', main]);
   step();
   t('DS-1815 AC2 a new one replaces the item with one that names them all', [asks().length, asks()[0]?.until], [1, ['LOOM-6', 'LOOM-7', 'LOOM-9']]);
 
+  // DS-2126: a put-off of the item holds for its tickets when another is refused, whether the run still lists
+  // them (the day they were refused) or leaves them out.
+  const LEGAL = 'open question(s): Is the new wording legal?', SIGNS = 'open question(s): Who signs the contract?';
+  const offItem = (id) => { const r = spawnSync(process.execPath, [join(REAL, 'needs-you.mjs'), 'record', SLUG, `ask:${id}`, 'not-now'], { cwd: main, encoding: 'utf8' }); return r.status === 0 ? 'put off' : `${r.stdout}${r.stderr}`; };
+  for (const [what, both] of [['still listed', true], ['left out', false]]) {
+    fresh(); rmSync(join(state, 'not-now.jsonl'), { force: true });
+    rec('LOOM-7', { unknowns: ['Is the new wording legal?'], lint: [] }, join(state, 'triage'));
+    rec('LOOM-9', { unknowns: ['Who signs the contract?'], lint: [] }, join(state, 'triage'));
+    refused({ 'LOOM-7': LEGAL });
+    step();
+    const [first] = asks();
+    t(`DS-2126 the item on one refused ticket is put off (${what})`, [first?.until, offItem(first?.id)], [['LOOM-7'], 'put off']);
+    refused({ ...(both ? { 'LOOM-7': LEGAL } : {}), 'LOOM-9': SIGNS });
+    step(); step();
+    t(`DS-2126 AC1 with it ${what}, another refused gets an item of its own and the put-off one stays`, asks().map((a) => [a.id === first?.id, a.until]), [[true, ['LOOM-7']], [false, ['LOOM-9']]]);
+    if (!both) continue;
+    const reg = join(state, 'not-now.jsonl');
+    writeFileSync(reg, readFileSync(reg, 'utf8').trim().split('\n').map((l) => `${JSON.stringify({ ...JSON.parse(l), deadline: ago(1) })}\n`).join(''));
+    step();
+    t('DS-2126 AC3 once the put-off ends one item names both again', asks().map((a) => a.until), [['LOOM-7', 'LOOM-9']]);
+  }
+  rmSync(join(state, 'not-now.jsonl'), { force: true });
+
   // What it leaves alone.
   fresh(); rec('LOOM-6', { drafted_criteria: [] }, join(state, 'triage')); rec('LOOM-5', { type: 'Epic' }, join(state, 'triage'));
   refused({ 'LOOM-4': `${BARE}; open PR #5`, 'LOOM-5': BARE, 'LOOM-6': BARE });

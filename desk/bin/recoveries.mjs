@@ -37,14 +37,18 @@ export const takeable = (decision, judgement) => !!decision && !acceptCall(decis
 export const recommendedAnswer = (d, by = 'the pass') => `${d.chose}. This was the option the last worker recommended when it parked on this ${d.category} call, `
   + `which is a worker's to take (worker contract, Ask or take): ${by} took it, not the person. Build it and carry on rather than park on it again.`;
 
+// The words of a park made because another author's open PR names the ticket, or because that could not
+// be read (competing-pr.mjs verdict): the push it did not make is one no pass may finish.
+export const NO_SECOND_PR = 'so no second PR was started';
+
 // A park saying its push or draft PR did not happen. A force-push, a step no worker is ever
-// allowed, or a push the repository's rules turned down (push-retry.mjs exit 77) is not one: a plain
-// push cannot finish it.
+// allowed, a push the repository's rules turned down (push-retry.mjs exit 77), or one held back from
+// another author's PR (NO_SECOND_PR) is not one: a plain push cannot finish it.
 const PUSH_OR_PR = /\b(?:git push|push(?:ed|ing|es)?|gh pr create|(?:open|creat)\w* (?:the |a |its )?(?:draft )?PR|(?:draft )?PR (?:was |is )?not (?:open|creat)\w*)\b/i;
 const NOT_DONE = /\b(?:refus\w*|denied|den(?:y|ies)|not (?:allowed|granted|permitted|opened|created)|blocked|fail\w*|could(?:n't| not)|can(?:not|'t)|unable)\b/i;
 export function pushPark(question) {
   const s = String(question ?? '');
-  return PUSH_OR_PR.test(s) && NOT_DONE.test(s) && !refusedStep(s) && !ruleParked(s);
+  return PUSH_OR_PR.test(s) && NOT_DONE.test(s) && !refusedStep(s) && !ruleParked(s) && !s.toLowerCase().includes(NO_SECOND_PR.toLowerCase());
 }
 
 // The last `--title "<title>"` a worker wrote (the gh pr create it could not run), or null.
@@ -79,17 +83,19 @@ export function mergedNaming(key, prs) {
   return (Array.isArray(prs) ? prs : []).find(prNames(key)) ?? null;
 }
 
-// The PRs in `state` on `repo` (owner/name; gh's own repo for `cwd` when null) whose branch names `key`,
-// or with `inTitle` its title too. Every PR in that state is listed and the key matched here, never by a
-// GitHub search (--search), whose limit is far tighter than ordinary reads. An open list OPEN_LIMIT long
-// may be cut short, so it throws; a merged or closed one is the newest MERGED_WINDOW created (gh lists
-// newest first), so a PR older than those is not seen.
+// The PRs in `state` on `repo` (owner/name; gh's own repo for `cwd` when null), with `fields`. An open list
+// `limit` long (OPEN_LIMIT unless given) may be cut short, so it throws; a merged or closed one is the
+// newest MERGED_WINDOW created (gh lists newest first), so a PR older than those is not seen.
 const OPEN_LIMIT = 500;
-export function prsNaming(repo, state, key, { fields, inTitle = false, cwd } = {}) {
-  const limit = state === 'open' ? OPEN_LIMIT : MERGED_WINDOW;
+export function prsIn(repo, state, { fields, cwd, limit = state === 'open' ? OPEN_LIMIT : MERGED_WINDOW } = {}) {
   const prs = JSON.parse(execFileSync('gh', ['pr', 'list', ...(repo ? ['--repo', repo] : []), '--state', state, '--limit', String(limit), '--json', `number,headRefName,${fields}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20, ...(cwd ? { cwd } : {}) }) || '[]');
   const list = Array.isArray(prs) ? prs : [];
   if (state === 'open' && list.length >= limit) throw new Error(`GitHub lists ${limit} or more ${state} PRs, so the list may be cut short`);
+  return list.filter((x) => Number.isFinite(Number(x?.number)));
+}
+// Those of prsIn's PRs whose branch names `key`, or with `inTitle` its title too. The key is matched here,
+// never by a GitHub search (--search), whose limit is far tighter than ordinary reads.
+export function prsNaming(repo, state, key, { inTitle = false, ...read } = {}) {
   const names = prNames(key);
-  return list.filter((x) => Number.isFinite(Number(x?.number)) && names(inTitle ? x : { headRefName: x?.headRefName }));
+  return prsIn(repo, state, read).filter((x) => names(inTitle ? x : { headRefName: x?.headRefName }));
 }
