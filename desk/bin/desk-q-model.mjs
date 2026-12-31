@@ -219,6 +219,7 @@ import {
 import {
   conflictRecord,
   conflictShown,
+  conflictUnread,
   draftConflictGone,
   withConflict,
 } from './desk-q-conflict.mjs';
@@ -1065,6 +1066,7 @@ function prNeedOf(q, t, ctx, now) {
   const ref = /^merge ref: (.+)$/.exec(String(note ?? ''));
   if (ref) return needs({ code: 'merge-ref', text: ref[1] }, [ref[1], WARN], [' · push a new commit', null]);
   if (prInConflict(ps)) {
+    if (conflictUnread(t)) return merging(['a fix try has finished', null], [` · the next pass reads whether it still conflicts with ${ctx.base}`, null]);
     // A conflict has its own tries (fix-tries.mjs conflictTriesMade), whatever other kinds have used.
     // With none left, withConflict makes it the person's.
     return merging([`merge conflict with ${ctx.base}`, FAIL], [` · the next pass sends it to a worker, try ${conflictTriesMade(t.fix_tries) + 1} of ${FIX_TRIES_MAX}`, null]);
