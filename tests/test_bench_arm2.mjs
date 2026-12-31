@@ -104,7 +104,7 @@ ${CODEX_YES}
 const setDir = join(dir, 'set');
 mkdirSync(join(setDir, 'hidden', 'tests'), { recursive: true });
 writeFileSync(join(setDir, 'hidden', 'tests', 'hidden.sh'), 'exit 0\n');
-const task = (id, pr, prompt) => ({ id, repo: 'acme/widgets', pr, base, merge, prompt, hidden_tests: { dir: 'hidden', files: ['tests/hidden.sh'] } });
+const task = (id, pr, prompt) => ({ id, repo: 'acme/widgets', pr, base, merge, prompt, test_commands: [{ dir: '.', cmd: 'sh run-tests.sh' }], compared: { texts: ['a text of the hidden tests'], patterns: [], names: [] }, hidden_tests: { dir: 'hidden', files: ['tests/hidden.sh'] } });
 const setFile = join(setDir, 'tasks.json');
 writeFileSync(setFile, JSON.stringify({ tasks: [task('one', 7, 'ticket one'), task('hang', 8, 'ticket HANG')] }));
 const csv = join(dir, 'findings.csv');
@@ -264,6 +264,7 @@ t('each seat reviews each task', `${cl.length} ${cx.length}`, '2 2');
 const of = (list, word) => list.find((c) => (word ? c.brief.includes(word) : !c.brief.includes('HANG')));
 t('AC2 the same brief to both seats', of(cl).brief === of(cx).brief, true);
 t('AC2 the same prompt to both seats', of(cl).prompt === of(cx).prompt, true);
+t('a review seat is not told how the build is tested', /How this is tested|a text of the hidden tests/.test(of(cl).prompt), false);
 t('AC2 the brief carries the bar, the house ask, the format and the cold instruction', ['## The review bar', 'house ask', 'suggested_fix:', 'Argue that this change should not ship'].every((s) => of(cl).brief.includes(s)), true);
 t('AC2 the brief names no seed', /seed|acted|unguarded|fixSrc/i.test(of(cl).brief.replace(/^## The review bar[\s\S]*?## Changed files/m, '')), false);
 t('AC2 each seat reads the seeded code', `${of(cl).src.includes('unguarded call')} ${of(cx).src.includes('unguarded call')}`, 'true true');

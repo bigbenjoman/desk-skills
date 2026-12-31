@@ -17,6 +17,7 @@ import { reservedQuestions } from './decisions.mjs';
 import * as E from './desk-env.mjs';
 import { isEpic } from './desk-q-eta.mjs';
 import { andList } from './needs-you-contract.mjs';
+import { askPutOff, readRegister } from './not-now.mjs';
 import { draftedCriteria, noTestableOutcome } from './ticket-fill.mjs';
 import { NONE as FREES_NONE, entry as ledgerEntry, print as inputsOf } from './unblock-entry.mjs';
 import { triesOf } from './unblock-ledger.mjs';
@@ -69,16 +70,22 @@ function batchedAsk(asks) {
   };
 }
 
-function askAct({ slug, asks, dir, now }) {
+function askAct({ slug, asks: refused, dir, now }) {
   const had = readAsks(dir).filter((a) => String(a?.text ?? '').startsWith(ASK_PREFIX));
-  // One that already names every question stands, so a put-off of it does too.
-  if (!asks.length || had.some((a) => asks.every((t) => a.text.includes(askOf(t))))) return [];
+  const reg = had.length ? readRegister(dir, { write: false, now }) : null;
+  const off = had.filter((a) => askPutOff(reg, a, now)), names = (a, t) => a.text.includes(askOf(t));
+  // A question the person put off is not asked again in a new item, whatever else is refused since.
+  const asks = refused.filter((t) => !off.some((a) => names(a, t)));
+  // One that already names every question stands.
+  if (!asks.length || had.some((a) => asks.every((t) => names(a, t)))) return [];
   const { text, contract } = batchedAsk(asks), keys = asks.map((t) => t.key);
+  // One put off stays while it names a ticket the new item does not: removing it would end the put-off.
+  const stays = (a) => off.includes(a) && !(a.until ?? []).every((k) => keys.includes(k));
   return [{
     entries: [ledgerEntry({ root: `backlog-asks:${slug}`, kind: 'ask', key: 'refused tickets', action: `ask you in one item to settle what holds ${andList(keys)}, with desk's drafts as the recommendation`, inputs: inputsOf('backlog-asks', text) })],
     run: (es) => {
       const { id } = addAsk(dir, text, now, { until: keys, settles: 'admit', contract });
-      for (const a of had) if (a.id !== id) removeAsk(dir, a.id);
+      for (const a of had) if (a.id !== id && !stays(a)) removeAsk(dir, a.id);
       return es.map((e) => ({ ...e, result: 'raised', detail: `needs-you ask:${id}` }));
     },
   }];

@@ -261,6 +261,12 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
   t('DS-1815 AC2 refused candidates are one numbered ask that recommends the drafts', [Number.isInteger(g?.n), g?.members[0].detail, g?.recommendation, g?.frees.startable], [true, `${ASK_PREFIX} K-1: What does a bolt cost?`, 'take the criteria desk drafted (K-1: AC1: Given a bolt)', ['acme__slot\tK-1']]);
   const res = cli('answer', String(g?.n), 'done', 'Answered on the ticket.');
   t('DS-1815 AC2 and an answer to its number takes the item off the list', [res.code, readAsks(slot).length, group(askList(), 'refused') ?? null], [0, 0, null]);
+  // DS-2126: an item put off comes back beside the one raised while it was.
+  for (const [k, q] of [['K-1', 'What does a bolt cost?'], ['K-2', 'Who signs the contract?']]) addAsk(slot, `${ASK_PREFIX} ${k}: ${q}`, Date.now(), { until: [k], settles: 'admit' });
+  const both = group(askList(), 'refused');
+  t('DS-2126 AC3 two items of one repo are one group that shows both questions', [both?.members.map((m) => [m.key, m.detail]), both?.recommendation], [[['refused candidates K-1', `${ASK_PREFIX} K-1: What does a bolt cost?`], ['refused candidates K-2', `${ASK_PREFIX} K-2: Who signs the contract?`]], 'answer each question on its ticket, as its needs-you item recommends, then answer done']);
+  const each = cli('answer', String(both?.n), 'done', 'Answered on the tickets.');
+  t('DS-2126 AC3 and an answer to its number is recorded on both', [each.code, readAsks(slot).length], [0, 0]);
 }
 {
   // What a group's answer is never recorded on: a question asked since, and a ticket outside the group that

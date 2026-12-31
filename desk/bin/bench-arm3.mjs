@@ -150,8 +150,9 @@ export function codexRefusal(arm, env) {
   return cat.unreadable ? unreadableLine(cat) : notListed(cat, arm.model, `bench arm ${arm.name}'s model`);
 }
 
-// What makes an arm run through Codex.
-export const CODEX_SIDE = Object.freeze({ runner: runCodex, refuse(env) { return codexRefusal(this, env); } });
+// What makes an arm run through Codex. `direct`: its home hides ~/.claude, with-lock.sh included, so its
+// prompt gives each test command plain (bench.mjs promptFor).
+export const CODEX_SIDE = Object.freeze({ runner: runCodex, direct: true, refuse(env) { return codexRefusal(this, env); } });
 export const ARMS = Object.freeze([
   { name: 'codex-medium', model: CODEX_MODEL, effort: 'medium', ...CODEX_SIDE },
   { name: 'codex-high', model: CODEX_MODEL, effort: 'high', ...CODEX_SIDE },

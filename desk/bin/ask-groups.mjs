@@ -16,7 +16,7 @@
 // desk_may_act `no`), less any put off or already with a live session, and needs-you's checks after merge
 // that need a person, which have no root there. Two asks join where their action code is the same
 // (step-acts.mjs), or where both wait on the same other person. Beside those:
-//   - the candidates a repo's free slot refused on a question only the person settles are one ask, which
+//   - the candidates a repo's free slot refused on a question only the person settles are one group, which
 //     recommends desk's drafts (unblock-backlog.mjs)
 //   - a repo's merged tickets with a deploy step still to run are one deploy window (deployStep)
 //   - a repo where a production step waits with no session on it, and whose §4 Production owner names no
@@ -137,14 +137,14 @@ const checkAsks = (items) => items.filter((i) => i.kind === 'follow' && !forSess
     members: [{ id, kind: 'follow', act, repos: [i.r.slug], batch: i.r.batch ?? null, key: i.ticket, pr: null, item: i.t.key, production: i.steps.some(onProduction), since, what: act === 'deploy' ? `run the deploy steps of ${i.ticket}` : `check ${i.ticket} now it has merged`, detail: stepsText(i) }] };
 });
 
-// The question of `i`, a repo's one item for the candidates its free slot refused on a topic only the person
+// The question of `i`, an item for the candidates a repo's free slot refused on a topic only the person
 // settles (unblock-backlog.mjs), without the reasons and recommendation needs-you prints after it.
 const refusedText = (i) => one(i.need.split(` Blocked: ${i.blocked}`)[0]);
-// Those items as asks: the item recommends desk's drafts, and answering it lets each ticket it names start. The
-// map has the repo's backlog root only while a slot is free.
+// Those items as asks: the item recommends desk's drafts, and answering it lets each ticket it names start. A repo
+// has two once one put off comes back beside a later one, each a member of its own in the repo's group. The map has the repo's backlog root only while a slot is free.
 const refusedAsks = (view, items) => items.filter((i) => i.kind === 'ask' && i.need.startsWith(ASK_PREFIX) && !i.theirs).map((i) => ({
   sig: `you ${i.r.slug} refused`, act: 'refused', who: null, authority: 'person:', holds_worker: view.repos.some((r) => r.roots.some((x) => x.id === `backlog:${i.r.slug}`)), startable: i.until.map((k) => `${i.r.slug}\t${k}`), closes: [], since: [isoOf(i.since)],
-  members: [{ id: `refused:${i.r.slug}`, kind: 'refused', act: 'refused', repos: [i.r.slug], batch: i.r.batch ?? null, key: 'refused candidates', pr: null, item: i.t.key, since: isoOf(i.since), what: 'settle what holds the refused candidates', detail: refusedText(i) }],
+  members: [{ id: `refused:${i.r.slug}:${i.t.key}`, kind: 'refused', act: 'refused', repos: [i.r.slug], batch: i.r.batch ?? null, key: `refused candidates ${i.until.join(', ')}`, pr: null, item: i.t.key, since: isoOf(i.since), what: 'settle what holds the refused candidates', detail: refusedText(i) }],
 }));
 
 // An ask of the person about `m`, a member needs-you has no item for: it frees no ticket.
@@ -329,6 +329,7 @@ const RECOMMENDED = {
   requeue: { what: 'send them all back to a worker', verb: 'requeue' },
   drop: { what: 'send them all back to a worker, less any to drop', verb: 'requeue' },
   admit: { what: 'admit them in one go with /desk-admit', verb: null },
+  refused: { what: 'answer each question on its ticket, as its needs-you item recommends' },
   design: { what: 'open one interactive session for all of them' },
   session: { what: 'take each in an interactive session with /desk-ticket', verb: null },
   deploy: { what: 'run them all in one deploy window, as desk runs none of them', verb: 'done', words: SAW },

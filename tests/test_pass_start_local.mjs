@@ -181,6 +181,7 @@ const spawnCtx = (state, extra = {}) => {
     handoffMemHeld: new Map(),
     handoffStart: (tk) => ({ stage: String(tk.handoff_stage), refused: null }),
     handoffPr: () => 31,
+    competingFor: () => ({ theirs: [], own: [] }),
     tierFor: () => 'deep',
     startModel: (tk, base) => base,
     textModel: () => null,
@@ -435,9 +436,10 @@ for (const [what, out, extra] of [
   const pick = { vars: { AUTOPILOT_LOGIN_DIR: '/spare' }, row: 'login=null', line: ' login=spare', login: { name: 'spare' } };
   await spawnHandoff(ctx, tk, pick);
   t('AC4 nothing failed or parked', `${rec.failed.length} ${ctx.report.parked.length}`, '0 0');
-  t('AC4 its running row is recorded as at the merge-base', j(rec.running), j([['DS-7', ['session_id=sid-new', 'stage=4b', 'port=3238', 'log_bytes=0', 'idle_passes=0',
+  t('AC4 its running row is recorded as at the merge-base, with its handoff used by that session', j(rec.running).replace(/(\\"at\\":\\")[^\\]+/, '$1<at>'), j([['DS-7', ['session_id=sid-new', 'stage=4b', 'port=3238', 'log_bytes=0', 'idle_passes=0',
     'handoff=null', 'last_round=null', 'cleared=null', 'spawn_failed=null', 'model_tier=deep', 'model=opus', 'model_fallback=null', 'finder_fallback=null', 'preflight_fallback=null', 'login=null', 'resume=null', 'resume_why=null',
-    'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null']]]));
+    'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null',
+    `handoff_used=${j({ stage: '4b', session: 'sid-new', at: '<at>' })}`, 'handoff_retry=null']]]));
   t('AC4 no other queue write', j(rec.q), '[]');
   t('AC4 one spawn, of the new session, with its briefing', j(rec.spawns.map((s) => s.args.slice(1))), j([['DS-7', wt, 'sid-new', join(state, 'briefings', 'DS-7.md')]]));
   t('AC4 it starts at the stage handed to', rec.spawns[0].env.AUTOPILOT_START_STAGE, '4b');
@@ -453,6 +455,27 @@ for (const [what, out, extra] of [
     j([['handoff', 'resumed', 'spawned', 'sid-new', { configured: 'opus', drawn: 'opus', preflight: 'opus' }, 'none']]));
   t('DS-1874 its launch line names the memory lease reserved for it', lines[0]?.reservation, 'lease-local');
   t('DS-1831 AC1 and the worker is given its attempt', rec.spawns[0].env.AUTOPILOT_ATTEMPT, lines[0]?.attempt);
+}
+
+// DS-2124: a session starting at Stage 4b or 7 is briefed on a fresh search for another author's open PR.
+{
+  const start = async (stage, found, extra = {}) => {
+    const { state, wt } = dirs();
+    mkdirSync(join(state, 'handoffs'), { recursive: true });
+    writeFileSync(join(state, 'handoffs', 'DS-50.json'), j({ ticket: 'DS-50', criteria: ['AC1: it works'] }));
+    let asked = 0;
+    const { ctx, rec } = spawnCtx(state, { handoffPr: () => null, competingFor: () => { asked += 1; return found; }, ...extra });
+    await spawnHandoff(ctx, { key: 'DS-50', worktree: wt, branch: 'fix/DS-50', handoff_stage: stage }, { vars: {}, row: 'login=null', line: '', login: { name: 'own' } });
+    return { asked, spawned: rec.spawns.length, brief: readFileSync(join(state, 'briefings', 'DS-50.md'), 'utf8') };
+  };
+  const theirs = { theirs: [{ number: 51, author: 'grace', head: 'fix/DS-50-b' }], own: [] };
+  for (const stage of ['4b', '7']) {
+    const r = await start(stage, theirs); // eslint-disable-line no-await-in-loop
+    t(`DS-2124 AC1/AC3 a Stage ${stage} session is told of another author's PR by number, and not to push`, j([r.asked, r.spawned, r.brief.includes('PR #51 by grace is open and names DS-50. Do not push, and do not open a PR.')]), '[1,1,true]');
+  }
+  const failed = await start('7', { failed: 'HTTP 502' });
+  t('DS-2124 AC6 a failed search is briefed as one', failed.brief.includes('could not search the open PRs for DS-50 (HTTP 502). That is not proof there is none.'), true);
+  t('DS-2124 a session at another stage searches nothing', (await start('5', theirs)).asked, 0);
 }
 
 // A review that ran while the ticket waited is in its Stage 4b briefing at that commit only, and its

@@ -219,6 +219,7 @@ import {
 import {
   conflictRecord,
   conflictShown,
+  conflictUnread,
   draftConflictGone,
   withConflict,
 } from './desk-q-conflict.mjs';
@@ -1065,6 +1066,7 @@ function prNeedOf(q, t, ctx, now) {
   const ref = /^merge ref: (.+)$/.exec(String(note ?? ''));
   if (ref) return needs({ code: 'merge-ref', text: ref[1] }, [ref[1], WARN], [' · push a new commit', null]);
   if (prInConflict(ps)) {
+    if (conflictUnread(t)) return merging(...unreadRow(ctx.base));
     // A conflict has its own tries (fix-tries.mjs conflictTriesMade), whatever other kinds have used.
     // With none left, withConflict makes it the person's.
     return merging([`merge conflict with ${ctx.base}`, FAIL], [` · the next pass sends it to a worker, try ${conflictTriesMade(t.fix_tries) + 1} of ${FIX_TRIES_MAX}`, null]);
@@ -1238,6 +1240,7 @@ function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   // §3 lets a conflict try go (call `conflict`) and one is left, the pass sends it to that worker.
   if (conflictRecord(u)) {
     if (draftConflictGone(t)) return merging(['draft', null], [' · conflict resolved at its new head, a review try is next', null]);
+    if (conflictUnread(t)) return merging(...unreadRow(ctx.base));
     const made = conflictTriesMade(t.fix_tries);
     if (u.call === 'conflict' && made < FIX_TRIES_MAX) return merging([`merge conflict with ${ctx.base ?? 'its base'}`, FAIL], [` · the next pass sends it to a worker, try ${made + 1} of ${FIX_TRIES_MAX}`, null]);
   }
@@ -1255,6 +1258,9 @@ function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   const held = OH.outageHeldDraft(ctx, t, red, merging);
   return held ?? needs({ code: 'draft', undraft: u ?? null }, ['draft', null], [` · ${draftWhy(u, !!q?.base_red && ctx.base)}`, null]);
 }
+
+// The row of a PR in conflict with `base` when last read, before its last fix try finished (conflictUnread).
+const unreadRow = (base) => [['a fix try has finished', null], [` · the next pass reads whether it still conflicts with ${base ?? 'its base'}`, null]];
 
 // The row of a PR held on `checks`, which its base `base` is red on too.
 const baseRedRow = (checks, base) => [['base red', WARN], [` · ${checks.join(', ')} red as ${base ?? 'its base'} is, held until it is repaired, then updated from it`, null]];

@@ -19,6 +19,7 @@ import {
 } from '../fix-tries.mjs';
 import {
   HANDOFF_STAGES,
+  HANDOFF_UNUSED,
   STAGELESS_RAISE,
   handoffStage,
   raisedThreshold,
@@ -77,7 +78,7 @@ export function recordDone(ctx, t, { log, h, pr, summary, line, sets = [] }) {
   const cost = /notional=\$([\d.]+)/.exec(h)?.[1];
   if (cost) q('set', t.key, `cost=${(Number(cost) + (Number(t.handoff_cost) || 0)).toFixed(2)}`);
   logDecisions(t, log, pr);
-  q('set', t.key, 'state=done', 'handoff_stage=null', `result.summary=${cutText(summary, 200)}`, ...(pr ? [`result.pr=${pr}`] : []), ...sets);
+  q('set', t.key, 'state=done', 'handoff=null', 'handoff_stage=null', ...HANDOFF_UNUSED, `result.summary=${cutText(summary, 200)}`, ...(pr ? [`result.pr=${pr}`] : []), ...sets);
   report.done.push(`${t.key}: ${line}`);
   closesOnPr(t, pr);
   recordScope(t);
@@ -182,7 +183,7 @@ export function handedOff(ctx, t, said, { log, h, imgs, stopped }) {
   // The session's cost so far, added to the ticket's when its last session finishes.
   const cost = /notional=\$([\d.]+)/.exec(h)?.[1];
   const midAt = mid ? stage : 'null';
-  q('set', t.key, 'state=triaged', 'handoff=pending', `handoff_stage=${stage}`, `handoff_mid=${midAt}`, `handoff_repeats=${midAt === 'null' ? 'null' : repeats}`, `handoff_mid_runs=${midAt === 'null' ? 'null' : runs}`,
+  q('set', t.key, 'state=triaged', 'handoff=pending', `handoff_stage=${stage}`, ...HANDOFF_UNUSED, `handoff_mid=${midAt}`, `handoff_repeats=${midAt === 'null' ? 'null' : repeats}`, `handoff_mid_runs=${midAt === 'null' ? 'null' : runs}`,
     `handoffs=${(Number(t.handoffs) || 0) + 1}`, `handoff_head=${head || 'null'}`, `handoff_stuck=${raise ? 0 : stuck}`, ...(raise ? [`handoff_pct=${raise}`] : []),
     ...(cost ? [`handoff_cost=${(Number(cost) + (Number(t.handoff_cost) || 0)).toFixed(2)}`] : []), ...(imgs ? [`images_dir=${imgs}`] : []));
   const raised = !raise ? ''

@@ -61,6 +61,9 @@ const QUEUE = { version: 1, batch: 'w', concurrency: 2, tickets: {
   'DS-572': { key: 'DS-572', state: 'done', merged_at: at(8, 0), merge: { pr: 601, at: at(8, 0) }, result: { pr: 658 } },
   // The merge driver recorded its own clock (09:46) and a pass then read GitHub's time (09:44) for #660.
   'DS-573': { key: 'DS-573', state: 'done', merged_at: at(9, 46), merge: { pr: 660, at: at(9, 46) }, result: { pr: 660 }, pr_status: recorded(660, REQUIRED.map(passed), { state: 'MERGED', merged_at: at(9, 44) }) },
+  // In conflict when a pass last read it at 10:05, and its conflict try finished at 10:06 having pushed nothing.
+  'DS-576': { key: 'DS-576', state: 'done', result: { pr: 662 }, fix: { pr: 662, try: 1, of: 2, kind: 'conflict', finished: at(10, 6) }, fix_tries: [{ try: 1, head: HEAD, kind: 'conflict', what: 'conflicts with main' }],
+    pr_status: recorded(662, REQUIRED.map(passed), { mergeable: 'CONFLICTING', mergeState: 'DIRTY' }) },
   // A merge recorded with no PR, its PR #602 kept as merged_pr, and replacement #661 with no status yet.
   'DS-574': { key: 'DS-574', state: 'done', merged_at: at(8, 0), merge: { pr: null, at: at(8, 0) }, merged_pr: [602], result: { pr: 661 } },
 } };
@@ -179,6 +182,13 @@ t('AC8 the copy keeps the job the pass recorded, with its link', [down.checks[0]
 answer = () => ({ exit: 0, stdout: JSON.stringify(prView(653, REQUIRED.map((n) => node(n)), { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' })), stderr: '' });
 const clash = (await get(api('DS-566', '/pr'))).body;
 t('a PR in conflict is not ready to merge', clash.verdict, { tone: 'warn', text: 'Merge conflict with main, the next pass sends it to a worker, try 1 of 2.' });
+
+// A conflict try finished after the last pass read the PR: GitHub read since says the conflict is still there.
+answer = () => ({ exit: 0, stdout: JSON.stringify(prView(662, REQUIRED.map((n) => node(n)), { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' })), stderr: '' });
+t('a conflict GitHub still reports after its last try finished is the person\'s', (await get(api('DS-576', '/pr'))).body.verdict, { tone: 'person', text: 'Still in conflict with main after 1 fix try.' });
+QUEUE.tickets['DS-576'].fix.finished = at(10, 8);
+writeFileSync(QUEUE_FILE, JSON.stringify(QUEUE));
+t('a read held from before the try finished does not say so', (await get(api('DS-576', '/pr'))).body.verdict, { tone: 'info', text: 'A fix try has finished, the next pass reads whether it still conflicts with main.' });
 
 // ---- AC9: no PR yet
 const ran = calls.length;

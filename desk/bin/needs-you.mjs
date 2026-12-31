@@ -232,6 +232,7 @@ import {
   browserRead,
   capacityText,
   designParkUrls,
+  dropAdvice,
   gitHeld,
   gitHold,
   heldBehindOf,
@@ -243,7 +244,6 @@ import {
   moveOffer,
   moveTarget,
   neverStep,
-  noWorkerWork,
   openQuestion,
   ownPr,
   passRuns,
@@ -733,14 +733,14 @@ const sessionWhy = (q) => { const s = neverStep(q); return s ? `a worker can't $
 const handBack = (r, t) => (t.worktree && t.branch && !neverStep(parkText(r, t))
   ? [['resume', null, 'once its step is done, resume "<what you did>" hands it back to a worker that starts at self-review, or from the beginning if nothing was built yet']] : []);
 // Every parked or session item can be dropped out of its batch (queue.mjs drop, which removes its clean
-// worktree). Where its park says it has no worker work, drop comes first as the recommendation and the
+// worktree). Where its park recommends it (dropAdvice), drop comes first as the recommendation and the
 // item's own first action keeps its reason as a note; otherwise drop is offered just before not-now.
-const DROP_WHY = 'its worker says nothing is left for a worker to do, so sending it back would only stop it again: drop takes it out of the batch and removes its clean worktree, and leaves Jira as it is';
 const DROP_NOTE = 'drop takes it out of the batch and removes its worktree, refused while that holds unpushed work; Jira is left as it is';
 function withDrop(r, t, actions) {
-  if (noWorkerWork(parkText(r, t))) {
+  const advice = dropAdvice(parkText(r, t));
+  if (advice) {
     const [[name, why, note], ...rest] = actions;
-    return [['drop', DROP_WHY], [name, null, note ?? why], ...rest];
+    return [['drop', advice], [name, null, note ?? why], ...rest];
   }
   const at = actions.findIndex(([a]) => a === 'not-now');
   return at < 0 ? [...actions, ['drop', null, DROP_NOTE]] : [...actions.slice(0, at), ['drop', null, DROP_NOTE], ...actions.slice(at)];
@@ -3016,7 +3016,7 @@ function itemFor(r, x, reads, finds) {
     const actions = [['requeue', 'its worker gave up; requeue sends it back for a new worker to start again'], ['not-now']];
     // With no reason of its own recorded, its need is its park in plain words, not the raw question.
     const said = String(t.failed?.why ?? '').trim() ? '' : parkNeed(parkText(r, t));
-    return shipped({ kind: 'stopped', need: said ? `worker stopped: ${said}` : needText(r, x), rawNeed: said ? `worker stopped: ${one(parkText(r, t))}` : needText(r, x), actions: [...(noWorkerWork(parkText(r, t)) ? withDrop(r, t, actions) : actions), ...moveAction(r)] });
+    return shipped({ kind: 'stopped', need: said ? `worker stopped: ${said}` : needText(r, x), rawNeed: said ? `worker stopped: ${one(parkText(r, t))}` : needText(r, x), actions: [...(dropAdvice(parkText(r, t)) ? withDrop(r, t, actions) : actions), ...moveAction(r)] });
   }
   // Held by open tickets outside the batch, its question on them open. Admitting comes first when every
   // blocker no batch holds is the person's to queue (notAdmittable); when one is its owner's or under way,
@@ -3922,6 +3922,8 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     return say(true, `posted on PR #${pr}, kept for its next worker and requeued; the next pass sends it to a worker on the PR.`);
   };
   const readPr = (pr, more = '') => ({ ...reads.pr(r, pr, more, { fresh: true }), repo: ghRepoOf(r) });
+  let tryRead; // the PR with what the person's extra try is built from, read once
+  const readForTry = () => (tryRead ??= readPr(x.t.result.pr, ',baseRefName,reviews,comments'));
   // The person's instruction on an open PR: kept in the briefing and as the fix its next worker starts
   // on, then requeued whoever runs the batch, as a gaps answer is. Read from GitHub first: a worker
   // sent to a PR merged or closed since the last pass has nothing to push to.
@@ -4035,7 +4037,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   // Review feedback settled as the person picked (feedback-options.mjs feedbackAnswer): hand with no
   // login named hands it to the person the item names. Handed on, it waits on them under their name.
   const feedbackDo = () => feedbackAnswer(verb, verb === 'hand' ? (text.trim() || id || item.actions.find(([a]) => a.startsWith('hand '))?.[0].slice(5) || '') : text, item, {
-    r, t: x.t, repo: ghRepoOf(r), reads, readPr, say, send: sendFix, places: () => DR.gapPlacesOf(r, x.t, readPr(x.t.result.pr, ',baseRefName,reviews').v),
+    r, t: x.t, repo: ghRepoOf(r), reads, readPr, say, send: sendFix, places: () => DR.gapPlacesOf(r, x.t, readForTry().v), quoted: (fix) => DR.quoteOpenVerdicts(r, x.t, fix, readForTry),
     // On the person's own PR the request is kept as the pass keeps its own, so the reviewer's answer to it brings the item back.
     waitOn: (login) => {
       const at = new Date(now).toISOString(), m = SO.ownPr(r.slug, x.t) ? queueCmd(r, ['set', ticket, `approval_asked=${JSON.stringify(SO.handedAsk(x.t, login, at))}`]) : { ok: true };
@@ -4151,13 +4153,11 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     }
     // One more review fix try, as the pass sends one. Requeued whoever runs the batch, as a gaps answer is.
     case 'fix': {
-      const pr = x.t.result.pr;
       if (item.feedback) return feedbackDo();
-      const fix = personReviewFix(x.t, { pr, head: x.t.pr_status?.head, why: stuckOf(x.t, r.ctx)?.why, places: DR.gapPlacesOf(r, x.t, readPr(pr, ',baseRefName,reviews,comments').v) });
-      if (!fix) return say(false, `PR #${pr}'s stuck reason quotes no review finding, so nothing was sent.`);
-      const no = sendFix(fix);
+      const { fix, error } = DR.personTry(r, x.t, stuckOf(x.t, r.ctx)?.why, readForTry);
+      const no = error ?? sendFix(fix);
       if (no) return say(false, no);
-      return say(true, `sent back to a worker on PR #${pr} for one more try at its findings; the review of its new head says whether they are gone.`);
+      return say(true, `sent back to a worker on PR #${x.t.result.pr} for one more try at its findings; the review of its new head says whether they are gone.`);
     }
     case 'reply': case 'accept': case 'hand': return feedbackDo();
     // A repo pinned to a subscription that is off: desk-env makes the change, and its own line reads it back.

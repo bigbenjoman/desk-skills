@@ -105,6 +105,29 @@ const lr4b = (commits) => renderLastRound({ key: 'W-1', round: { stage: '4b', qu
 t('#1762 AC1 a Stage 4b round with commits resumed after a park says it too, and one with none does not',
   `${lr4b(['abc1234 feat: W-1']).includes('before you run any review seat')} ${lr4b([]).includes('### Before any review round')}`, 'true false');
 
+// DS-2124: what a Stage 4b or 7 briefing says of the pass's search for another author's open PR.
+const CHECK = 'node ~/.claude/desk/bin/competing-pr.mjs W-1';
+const other = { theirs: [{ number: 51, author: 'grace', head: 'fix/W-1-b' }], own: [] };
+const sevenOf = (o) => renderHandoff({ key: 'W-1', stage: '7', data: readHandoff(state, 'W-1').data, branch: 'b', worktree: '/w', base: 'origin/main', commits: ['abc1234 feat: W-1'], ...o });
+const last = (stage, competing, commits = ['abc1234 feat: W-1']) => renderLastRound({ key: 'W-1', round: { stage, question: 'q' }, answers: [], branch: 'b', worktree: '/w', base: 'origin/main', commits, resumePath: '/r', competing });
+for (const [what, of] of [['Stage 4b handoff', (c) => fourB({ competing: c })], ['Stage 7 handoff', (c) => sevenOf({ competing: c })], ['resumed Stage 4b round', (c) => last('4b', c)], ['resumed Stage 7 round', (c) => last('7', c)]]) {
+  const b = of(other);
+  t(`DS-2124 AC3 a ${what} names another author's PR, and says not to push or open one`, b.includes('PR #51 by grace is open and names W-1. Do not push, and do not open a PR.'), true);
+  t(`DS-2124 AC3 and a ${what} is not told to push first`, b.includes('### Before any review round') || b.includes('no PR yet'), false);
+  t(`DS-2124 AC2 a ${what} with none found runs the check again immediately before its first push`, of({ theirs: [], own: [] }).includes(`Immediately before the first push, and again before \`gh pr create\`, run \`${CHECK}\``), true);
+  const f = of({ failed: 'HTTP 502' });
+  t(`DS-2124 AC6 a ${what} whose search failed says so, and that it is no proof`, f.includes('could not search the open PRs for W-1 (HTTP 502). That is not proof there is none.') && f.includes(CHECK), true);
+}
+t('DS-2124 AC3 another author\'s PR is said beside the ticket\'s own', fourB({ pr: 56, competing: { ...other, own: [{ number: 56, head: 'b' }] } }).includes('PR #51 by grace is open'), true);
+t('DS-2124 AC3 and with nothing committed yet', [fourB({ commits: [], competing: other }), last('4b', other, [])].every((b) => b.includes('PR #51 by grace')), true);
+const ownOnly = fourB({ pr: 56, competing: { theirs: [], own: [{ number: 56, head: 'b' }] } });
+t('DS-2124 AC4 with only its own open, the briefing is the one it had', ownOnly, fourB({ pr: 56 }));
+const lastOwn = last('7', { theirs: [], own: [{ number: 56, head: 'b' }] });
+t('DS-2124 AC4 a resumed round is told of its own PR on its branch, and not that it has none', `${lastOwn.includes('Your PR #56 is open on this branch.')} ${lastOwn.includes('no PR yet')} ${lastOwn.includes(CHECK)}`, 'true false false');
+const elsewhere = sevenOf({ competing: { theirs: [], own: [{ number: 57, head: 'fix/W-1-old' }] } });
+t('DS-2124 desk\'s PR on another branch is parked on where it holds the change, and a push is for where it does not',
+  elsewhere.includes('PR #57 (fix/W-1-old) is open for W-1') && elsewhere.includes('park with `AUTOPILOT_PARK: W-1\'s change is already in PR #57 (fix/W-1-old)') && !elsewhere.includes('pr=none') && elsewhere.indexOf('The rest of this section is for that second case.') < elsewhere.indexOf('and no PR yet, push it'), true);
+
 // #1762 AC2: a handoff partway through a Stage 4b review round carries its seats and verdict draft, and
 // the next Stage 4b session re-runs only the seats that did not finish.
 const s4 = write('S-4', '--stage', '4b', '--criterion', 'AC1: saves', '--lane', 'A', '--left', 'finish self-review round 1', '--context', '80',

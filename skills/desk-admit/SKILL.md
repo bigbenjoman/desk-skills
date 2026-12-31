@@ -18,8 +18,7 @@ epic the script says to plan (step 1b). Never run `queue.mjs admit` yourself.
 
 ## Candidates, when no ticket was named
 
-When the user asks what to admit rather than naming tickets, list the candidates first; never pick
-from the tracker by hand:
+List the candidates first; never pick from the tracker by hand:
 
 ```bash
 node ~/.claude/desk/bin/candidates.mjs
@@ -31,7 +30,8 @@ not a child of an epic whose feature batch is running): first those assigned to 
 `your unstarted assigned tickets … ready to admit`, then the unassigned ones, each by §4 Priority, then
 Bugs before Tasks, then newest, clean unassigned ones first. Others' tickets are not listed. One whose summary or labels read as a
 decision or access, key or infra work outside the repo is left out naming the word, unless it names
-a repo file or its Repository field is this repo. One whose Repository field is not this repo is left out. One a merged PR or default-branch commit names
+a repo file or its Repository field is this repo. One whose Repository field is not this repo is left out, and one whose
+question the user put off, until that ends. One a merged PR or default-branch commit names
 shows `already on main (PR #n)`, not offered. One an open PR names is left out as
 `open PR #n by <author>` when someone but §1 GitHub handle opened it, and offered flagged
 `open PR #n` when the person did, with `node ~/.claude/desk/bin/queue.mjs adopt <KEY> <n> --filed`,
@@ -235,7 +235,7 @@ below as `(Recommended)`, with its reason as the description:
 | `lane C` or `lane D` | Work it in its own session: `/desk-ticket <TICKET>`. For a lane C bug, offer `--approved-lane-c` too | Leave it out of the batch |
 | `open question(s): …` | Answer each one now; record the answers on the ticket (`desk-jira`). One a linked design frame answers was read above | Run step 1 again for it |
 | `lint (blocking): …` | Fix what no comment settled (above) as the finding says (`desk-jira`) | Run step 1 again for it |
-| `already covered by <path>: <share>` | None (the user's call): build anyway, narrow it to the uncovered part (`desk-jira`), or drop it; answer its needs-you question to match | Run step 1 again, unless dropped |
+| `already covered by …` or `already delivered by …` | Delivered: drop it. Covered: none (the user's call): build, narrow (`desk-jira`) or drop. Answer its needs-you question to match | Run step 1 again, unless dropped |
 | `design not snapshotted: <URL>…` | Snapshot it as step 0 says, or, where it will not read, import its HTML export (step 0) | Run step 1 again for it |
 | `size L` or `XL` | Split it into tickets of size M or less (`desk-jira`) | Admit the new tickets |
 | `blocked by <B>, which failed in the batch` | Requeue `<B>` (`queue.mjs requeue <B>`), or drop it if it will not be done | Run step 1 again for it |

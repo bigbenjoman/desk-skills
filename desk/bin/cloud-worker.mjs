@@ -953,7 +953,7 @@ function fixAsks(fix, cause = []) {
     // A PullBot body's text is context only (fix-tries.mjs bodyItems): its listed open findings are worked,
     // or, where it lists none, the gaps and deferred items it raises.
     const openOnly = it.whole.some((x) => x.open_only);
-    const lead = openOnly && !it.listed.length ? 'The review body itself: it lists no open finding, so work the gaps and deferred items it raises, not a finding it quotes as refuted or checks off as done:'
+    const lead = openOnly && !it.listed.length ? `The review body itself: it lists no open finding, so work the ${f.gaps_left ? '' : 'gaps and '}deferred items it raises, not a finding it quotes as refuted or checks off as done:`
       : openOnly ? 'The review body itself, as context only: work only the open findings listed above, not one it quotes as refuted or checks off as done:'
         : 'The review body itself, for any finding it states with no file:line:';
     if (it.whole.length) lines.push('', lead, '', ...it.whole.map((x) => `> ${x.text}`));

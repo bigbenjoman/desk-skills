@@ -794,7 +794,9 @@ batch report's row adds every session's tokens and cost. A requeue of a ticket w
 parked or failed starts again at the stage that handoff named (`queue.mjs set <TICKET>
 handoff_stage=null` first starts it from Stage 0), unless the session parked at a later stage: that
 park's stage is where it resumes, the handoff's stage only where that round cannot be resumed, and
-the park's line in needs-you and desk-q names it. One that finished, and is sent back for rework, starts from Stage 0.
+the park's line in needs-you and desk-q names it. A handoff starts one session (`handoff_used` on the
+ticket): it starts another only where a requeue recorded a retry of it (`handoff_retry`), and one
+pending again without that parks. One that finished, and is sent back for rework, starts from Stage 0.
 
 **A worker on the `handoff-threshold` lever also hands off partway through a stage on context**
 (with §3b Phase 0 levers unset, workers hand off only at a stage's end). From Stage 3 on, once a worker's
