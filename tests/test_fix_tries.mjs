@@ -741,6 +741,12 @@ t('DS-513 without autopilot-judgement yes nothing changes', reviewFix(tk(), { pr
   t('AC2 so its brief quotes the search and every place', feedbackTexts(resent(lastTry)).every((b) => b.includes(`- AC1, searched with: ${LIST.search}`) && b.includes(`  - ${LIST.places[1]}`)), true);
   t('AC3 with none kept its worker reads that reviewer\'s gaps and lists the places first', JSON.stringify([undefined, {}, { ...lastTry, kind: 'review' }, { ...lastTry, pr: 701 }].map((x) => feedbackTexts(resent(x)).map((b) => READ_FIRST.test(b) && b.includes("read them first in agent-pullbot's newest review on the PR")))), JSON.stringify(Array(4).fill([true, true])));
   t('AC3 the reviewer is the one the finding names where the last try names none', JSON.stringify(resent(null, { external: null }).gap_lists), JSON.stringify([{ unread: true, from: "agent-pullbot's newest review" }]));
+  // Without autopilot-judgement every gap is the person's on the try they send too.
+  const untagged = withList([LIST]), leftLast = { gaps_left: true, person_gaps: [EVERY] };
+  const mineToo = (places, last = null, o = {}) => { const f = resent(last, { places, ...o }); return [f.gap_lists ?? null, f.gaps_left ?? null, f.person_gaps ?? null, feedbackTexts(f).some((b) => b.includes(`- Gap: ${EVERY}`)), fixTask(tk({ fix: f })).includes('place by place')]; };
+  t('DS-2076 AC1 the person\'s fix without autopilot-judgement leaves every gap to them: desk\'s review, another account\'s, one unread, and with the row off',
+    JSON.stringify([mineToo({ ...heldOn(untagged), personGaps: true }, leftLast, { external: null }), mineToo({ ...heldOn(untagged), by: 'agent-pullbot', personGaps: true }), mineToo({ ...heldOn(null), personGaps: true }, leftLast), mineToo(null, leftLast)]),
+    JSON.stringify(Array(4).fill([null, true, [EVERY], false, false])));
   // The last try was of another kind and the reason quotes the body bare: its reviewer is named before the dash.
   const bareWhy = feedbackFix(tk({ fix_tries: [1, 2].map((n) => ({ try: n, head: `${n}`.repeat(40), kind: 'checks' })) }), { pr: 702, head: HEAD, decision: null, threads: [{ id: null, text: "agent-pullbot's review body: One criterion is unmet", body: true, whole: true }], external: { login: 'agent-pullbot', check: EXT_CHECK } }).why;
   const bareText = bareWhy.split(' — ')[1];

@@ -1452,6 +1452,36 @@ const f3 = queueOf('fb1521').tickets['F-3'];
 t('DS-1521 AC2 fix sends the open findings to a worker as the person\'s feedback try, read back from the queue', `${fixed.ok} ${f3.state} ${f3.fix?.kind} ${f3.fix?.person} ${f3.fix?.threads.map((x) => x.id).join('+')}`, 'true triaged feedback true TA+TB');
 const fixedAll = N.record({ word: 'fb1521', ticket: 'F-4', action: 'fix', reads: fbReads() });
 t('DS-1521 AC2 fix on a merge note, which names its first thread only, sends every thread open now', `${fixedAll.ok} ${queueOf('fb1521').tickets['F-4'].fix?.threads.map((x) => x.id).join('+')}`, 'true TA+TB');
+// Beside a red review gate, the person's extra try quotes the latest verdict that gate reads in full,
+// and says no P2 is left out.
+{
+  const AT = 'e'.repeat(40), BOT = 'agent-pullbot', LEFT_OUT = 'P2 findings are not part of this try';
+  const P1 = 'src/c.ts:4 drops a column', GAP = 'AC1: "the export lists every order" — src/a.mjs:4 skips refunds';
+  const verdict = (login, counts, lines, at) => ({ id: `R-${login}-${at}`, author: { login }, state: 'COMMENTED', submittedAt: `2026-12-27T0${at}:00:00Z`, commit: { oid: AT },
+    body: `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${AT} ${['p0', 'p1', 'p2', 'deferred', 'gaps', 'unrefuted', 'partial'].map((k) => `${k}=${counts[k] ?? 0}`).join(' ')} vendor=codex round=1 -->\n${lines.join('\n')}` });
+  const mixed = (login, at = 2) => verdict(login, { p1: 1, p2: 1, deferred: 1, gaps: 1 }, ['### P1', `- ${P1}`, '### P2', '- src/a.ts:4 names the wrong row', 'Deferred: the retry cap is left for a later change', '### Requirement gaps', `- ${GAP}`], at);
+  const why = `review not clean after 2 fix tries (2 review): 1 P1 — P1: ${P1}`, threadsWhy = 'review feedback still open after 2 fix tries: 1 unresolved thread — src/a.ts:1 "P1 one"';
+  const clean = verdict('me', {}, [], 1);
+  // key: [PR, the check red on it, its stuck reason, its reviews on GitHub (null: they cannot be read)]
+  const on = { 'GQ7-1': [341, 'gate-v', why, [mixed('me')]], 'GQ7-2': [342, 'gate-a', why, [clean, mixed(BOT)]], 'GQ7-3': [343, 'gate-e', why, [clean, mixed(BOT)]],
+    'GQ7-4': [344, 'gate-v', threadsWhy, [mixed('me')]], 'GQ7-5': [345, 'gate-v', why, null], 'GQ7-6': [346, null, why, [mixed('me')]], 'GQ7-7': [347, 'gate-v', threadsWhy, null] };
+  const GATES = ['gate-v', 'gate-a', 'gate-e'];
+  put('gq7', { handle: 'me', port: 4212, beat: 1, supervised: true, tickets: Object.fromEntries(Object.entries(on).map(([k, [pr, red, stuck]]) => [k, { ...greenPr(pr, { fix_tries: spentTries, stuck: { pr, head: AT, at: minsAgo(30), why: stuck } }),
+    pr_status: { ...greenPr(pr).pr_status, head: AT, checks: [...passed, ...GATES.map((name) => ({ name, status: 'completed', conclusion: name === red ? 'failure' : 'success', runId: '9', ...(name === red ? { errors: ['The gate failed: see the log'] } : {}) }))] } }])) });
+  const cg = join(env.DESK_CONFIG_ROOT, 'repos', 'acme__gq7', 'config.md');
+  writeFileSync(cg, `${readFileSync(cg, 'utf8')}\n## 4. Toolchain\n\n| Field | Value |\n|---|---|\n| Required checks | ${GATES.map((x) => `\`${x}\``).join(', ')} |\n| State checks | \`gate-v: verdict\`, \`gate-a: approval\`, \`gate-e: external ${BOT}\` |\n`);
+  for (const [pr, , , reviews] of Object.values(on)) if (reviews) onGitHub(pr, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: AT, baseRefName: 'main', reviews, comments: [] });
+  const send = (key) => { const r = N.record({ word: 'gq7', ticket: key, action: 'fix', ...(on[key][2] === threadsWhy ? { reads: { ...STUB, ...(on[key][3] ? { pr: () => ({ v: { state: 'OPEN', headRefOid: AT, baseRefName: 'main', reviews: on[key][3], comments: [] }, err: '' }) } : { pr: () => ({ v: null, err: 'HTTP 502' }) }), threads: () => ({ threads: [{ id: 'TA', text: 'src/a.ts:1 "P1 one"' }], err: '' }) } } : {}) }), tk = queueOf('gq7').tickets[key]; return { ...r, tk, brief: tk.fix ? fixBrief(tk) : '' }; };
+  const whole = ({ ok, tk, brief }) => [ok, tk.fix?.kind, tk.fix?.person, ['drops a column', 'names the wrong row', 'the retry cap is left', 'skips refunds'].every((x) => brief.includes(x)), brief.includes(LEFT_OUT)];
+  for (const [key, gate, whose] of [['GQ7-1', 'verdict', "desk's own"], ['GQ7-2', 'approval', "another account's"], ['GQ7-3', 'external', "the outside reviewer's"]]) {
+    t(`DS-2076 AC7 fix beside a red ${gate} gate quotes ${whose} latest verdict in full, no P2 left out`, JSON.stringify(whole(send(key))), JSON.stringify([true, 'review', true, true, false]));
+  }
+  t('DS-2076 AC7 so does fix on its open threads', JSON.stringify(whole(send('GQ7-4'))), JSON.stringify([true, 'feedback', true, true, false]));
+  const unread = ['GQ7-5', 'GQ7-7'].map(send);
+  t('DS-2076 AC7 with that review unread nothing is sent, and it says so', JSON.stringify(unread.map((r) => [r.ok, r.tk.fix ?? null, r.tk.state, /its "gate-v" check is red, and the review it reads could not be read from GitHub.*nothing was sent and it stays on your list\.$/.test(r.line)])), JSON.stringify(Array(2).fill([false, null, 'done', true])));
+  const ungated = send('GQ7-6');
+  t('DS-2076 AC7 with no red review gate the try is as before', JSON.stringify([ungated.ok, ungated.tk.fix?.gate_verdicts ?? null, ungated.brief.includes(LEFT_OUT)]), JSON.stringify([true, null, true]));
+}
 t('DS-1521 AC1 findings read from a stuck reason keep a "; " inside their own text, and a body finding as the body\'s', fb['F-5']?.need.includes('(1) src/c.ts:3 "P1 one; and two"; (2) alice\'s review: P1: drops rows; the rest.'), true);
 const fbC = { threads: { threads: [{ id: 'TC', text: 'src/c.ts:3 "P1 one; and two"' }], err: '' } };
 ghCalls.length = 0;
