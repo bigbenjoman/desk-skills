@@ -120,6 +120,11 @@ t('and the audit is given no conflict for it', conflictLeft(unread), null);
 t('so is the fifth repair', need(ticket(worked, ended('2026-12-28T10:05:00Z'))), UNREAD);
 t('read again since, still in conflict at the try\'s head: it needs you', need(ticket(atHead, { ...ended('2026-12-28T10:05:00Z'), conflict_now: NOW }, { at: '2026-12-28T10:06:00Z' })), SPENT);
 t('a try no worker ran changes nothing', need(ticket(atHead, { ...ended('2026-12-28T10:05:00Z', { no_worker: true }), conflict_now: NOW })), SPENT);
+const drafted = (...more) => need(ticket(...more, draft));
+const inRecord = undraft('conflict', 'it has a merge conflict with its base');
+t('a draft recorded in conflict, both its tries made and the last finished since it was read', drafted([tried('h1'), tried('h2', { try: 2 })], { ...ended('2026-12-28T10:05:00Z', { try: 2 }), ...inRecord }), UNREAD);
+t('so is one with a try left', drafted([tried('h1')], { ...ended('2026-12-28T10:05:00Z'), ...inRecord }), UNREAD);
+t('a draft read again since, with a try left, is sent to a worker', need(ticket([tried('h1')], { ...ended('2026-12-28T10:05:00Z'), ...inRecord }, { ...draft, at: '2026-12-28T10:06:00Z' })), next(2));
 const green = { mergeable: 'MERGEABLE', mergeState: 'CLEAN', checks: [{ name: 'tests', status: 'completed', conclusion: 'success' }] };
 t('no conflict, its tries spent on an earlier one', need(ticket(atHead, {}, green)), 'merging: 1 check passed · merges at the next pass');
 
