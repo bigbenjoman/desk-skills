@@ -433,6 +433,13 @@ export function lookup(register, of, now = Date.now()) {
   return { status: 'changed', entry, line: changedLine(entry, changes(entry.inputs, of.inputs ?? {})) };
 }
 
+// The entry putting needs-you ask `a` (asks.mjs) off at `now`, or null. An ask is put off under `ask:<id>`
+// (needs-you.mjs putOffKey) with the words it had then, so one reworded since is asked again.
+export function askPutOff(register, a, now = Date.now()) {
+  const e = register?.ok ? register.entries.get(entryKey({ ticket: `ask:${a.id}`, cause: 'ask', subject: '' })) : null;
+  return e?.deadline && !e.dismissed && !expired(e, now) && String(e.inputs?.need ?? '').includes(a.text) ? e : null;
+}
+
 // The line a question asked again carries: who put it off and when, then what changed since.
 export const changedLine = (entry, what) => `Changed since ${entry.by ?? 'it was'} put ${entry.by ? 'it ' : ''}off on ${day(entry.at)}: ${what.join('; ') || 'its inputs'}.`;
 // The line one asked again at its deadline carries.

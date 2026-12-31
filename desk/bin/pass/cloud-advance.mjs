@@ -48,9 +48,8 @@ import { ticketShotDir } from '../evidence.mjs';
 import { findingEntry, hasFinding } from '../findings-log.mjs';
 import { gitAnswer } from '../git-answers.mjs';
 import {
-  isBot,
+  deskOpened,
   latestPerCheck,
-  loginIn,
   normaliseRollup,
 } from '../gate.mjs';
 import { readInstalled } from '../installed.mjs';
@@ -555,15 +554,10 @@ export function cloudStuck(ctx, t, c) {
 // again, or { park, did } naming why it stopped and what it had done by then.
 export function scrubCloudPr(ctx, t, pr, view, { forbidden, author }) {
   const { E, state: STATE, dry: DRY, DEFAULT_BRANCH, GH_REPO, shOut, lastLine, conflictHandle, UNREADS } = ctx;
-  // Whose PR it is comes first, so no park of someone else's PR puts the ticket on their branch. It is
-  // the session's where desk's own login (§1 GitHub handle or §4 Review account) opened it, wherever its
-  // branch: a cloud session names its own. On the branch the session was told to use, it is the
-  // session's too, unless a person other than desk's login opened it.
+  // Whose PR it is comes first, so no park of someone else's PR puts the ticket on their branch.
   const head = view.headRefName || pr.headRefName;
   const opener = String(view.author?.login ?? '');
-  // gh pr view gives an app's PR `author.is_bot` where GraphQL gives the `__typename` isBot reads.
-  const bot = isBot({ login: opener, __typename: view.author?.is_bot === true ? 'Bot' : undefined });
-  if (!loginIn(opener, conflictHandle) && !(head === t.branch && (bot || !conflictHandle))) {
+  if (!deskOpened({ author: view.author, headRefName: head }, t.branch, conflictHandle)) {
     const logins = conflictHandle ? String(conflictHandle).split(',').map((x) => x.trim()).join(' or ') : 'the §1 GitHub handle, which is unset';
     return { foreign: true, park: `the pass will not rewrite or edit it: it is on ${head}${head === t.branch ? '' : `, not ${t.branch ?? 'the branch the session was given'}`}, and was opened by ${opener || 'an account not read'}, not ${logins}` };
   }

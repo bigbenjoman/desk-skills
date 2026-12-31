@@ -8,16 +8,21 @@ import {
   prInConflict,
   stillInConflict,
   treeConflicting,
+  workerFinished,
 } from './fix-tries.mjs';
 
 const inFlight = (t) => !!t.fix && !t.fix.finished;
+// Whether ticket `t`'s PR has not been read since its last fix try's worker finished: that worker may have
+// pushed past the head the status names, so a conflict it shows says nothing of the PR now.
+export const conflictUnread = (t) => workerFinished(t.fix) && Date.parse(prStatusOf(t)?.at) < Date.parse(t.fix.finished);
 // The files ticket `t`'s PR conflicts on at its head, as the last pass read them (`conflict_now`), [] where
 // none did, once it is in conflict with no conflict try left (the pass's own test, fix-tries.mjs
 // conflictSpent); else null. Never a try's own files, which it may have repaired. While a fix try is in
 // flight only the caps count, not a try made at the PR's head: that may be the one in flight, with another after it.
+// null too while the PR is unread since its last try (conflictUnread).
 export function conflictShown(t) {
   const ps = prStatusOf(t);
-  if (!prInConflict(ps) || !conflictSpent(t.fix_tries, inFlight(t) ? '' : ps.head ?? null)) return null;
+  if (!prInConflict(ps) || conflictUnread(t) || !conflictSpent(t.fix_tries, inFlight(t) ? '' : ps.head ?? null)) return null;
   return conflictNowAt(t.conflict_now, ps)?.files ?? [];
 }
 // The same for the audit (desk-q-audit-input.mjs), which leaves out a PR with a fix try in flight.

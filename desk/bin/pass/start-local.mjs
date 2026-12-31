@@ -60,6 +60,7 @@ import {
   answersSince,
   branchCommits,
   handoffPctEnv,
+  handoffSpent,
   readHandoff,
   renderHandoff,
   renderLastRound,
@@ -445,7 +446,8 @@ function fixturesBrief(ctx, key, wt, { heading = true } = {}) {
 // A requeued ticket whose worker parked at Stage 3 or later resumes at the stage that round reached,
 // with its summary in the briefing, when its worktree was kept, is on the queue's branch, and has no
 // resume file (the worker's in the state dir, or one in the worktree) that records another (resumeCheck). A round that cannot be resumed is said in the
-// briefing, and the worker starts at Stage 0. Returns { stage, brief, line }: stage null for Stage 0.
+// briefing, and the worker starts at Stage 0. Returns { stage, brief, line, competing }: stage null for Stage 0,
+// `competing` the search for another author's PR its briefing holds (pass.mjs competingFor), at Stages 4b and 7.
 export function resumeRound(ctx, t, { wt, kept, branch }) {
   const { state: STATE, DEFAULT_BRANCH, resumedStage } = ctx;
   const round = t.last_round;
@@ -460,8 +462,9 @@ export function resumeRound(ctx, t, { wt, kept, branch }) {
   const briefPath = join(STATE, 'briefings', `${t.key}.md`);
   const answers = answersSince(existsSync(briefPath) ? readFileSync(briefPath, 'utf8') : '', round.at);
   const base = `origin/${DEFAULT_BRANCH}`;
-  const brief = renderLastRound({ key: t.key, round: { ...round, stage }, answers, branch, worktree: wt, base, commits: branchCommits(wt, base), resumePath: r.path });
-  return { stage, brief, line: ` resumed at Stage ${stage}, where its last round parked` };
+  const competing = EMPTY_STAGES[stage] ? ctx.competingFor({ ...t, branch }) : null;
+  const brief = renderLastRound({ key: t.key, round: { ...round, stage }, answers, branch, worktree: wt, base, commits: branchCommits(wt, base), resumePath: r.path, competing });
+  return { stage, brief, competing, line: ` resumed at Stage ${stage}, where its last round parked` };
 }
 
 // A GitHub issue's ticket file refreshed from the issue before its worker spawns or resumes, when the
@@ -582,8 +585,10 @@ export async function spawnHandoff(ctx, t, pick) {
   const stage = restart?.stage ?? past?.stage ?? handedTo;
   const shown = past?.stage ? { stage: past.stage, data: { ...data, midStage: null } } : { stage: handedTo, data };
   const commits = branchCommits(t.worktree, `origin/${DEFAULT_BRANCH}`);
-  const briefPath = writeBrief(ctx, t, t.worktree, `${restart?.brief ?? refreshed.brief}${renderHandoff({ key: t.key, stage: shown.stage, data: withAnswers(STATE, t, shown.stage, shown.data), branch: t.branch, worktree: t.worktree, base: `origin/${DEFAULT_BRANCH}`, commits, pr: EMPTY_STAGES[shown.stage] ? handoffPr(t) : ownPr(t) })}${past?.stage ? past.brief : ''}`);
-  const started = await startSession(ctx, t, pick, { path: 'handoff', stage, briefPath, outageStage: handedTo, what: 'the handoff',
+  // The search the pass made before its first session is not relied on: another author's PR may have opened since.
+  const competing = past?.stage ? past.competing : EMPTY_STAGES[shown.stage] ? ctx.competingFor(t) : null;
+  const briefPath = writeBrief(ctx, t, t.worktree, `${restart?.brief ?? refreshed.brief}${renderHandoff({ key: t.key, stage: shown.stage, data: withAnswers(STATE, t, shown.stage, shown.data), branch: t.branch, worktree: t.worktree, base: `origin/${DEFAULT_BRANCH}`, commits, competing, pr: EMPTY_STAGES[shown.stage] ? handoffPr(t) : ownPr(t) })}${past?.stage ? past.brief : ''}`);
+  const started = await startSession(ctx, t, pick, { path: 'handoff', stage, briefPath, outageStage: handedTo, what: 'the handoff', sets: (sid) => handoffSpent(handedTo, sid),
     fail: (why) => {
       const sets = ['handoff=null', 'session_id=null', 'port=null', 'spawn_failed=true'];
       if (!parkRefused(ctx, t.key, `handed off to Stage ${stage}, and the new session`, why, { sets, stage })) markFailed(t.key, `handed off to Stage ${stage}, and the new session could not be spawned: ${why}`, { sets });
