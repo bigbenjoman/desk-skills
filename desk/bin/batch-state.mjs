@@ -925,10 +925,16 @@ export function coverageBrief(r) {
   ] : [];
 }
 // The finding covering the largest share of the ticket, where that share is at least COVERED_SHARE, or null.
-export const mostlyCovered = (r) => coverageOf(r).filter((c) => c.ratio >= COVERED_SHARE).sort((a, b) => b.ratio - a.ratio)[0] ?? null;
-// What admit refuses a mostly covered ticket with, and the start of the one needs-you question it asks.
-export const coveredWhy = (c) => `already covered by ${c.path}: ${c.share}`;
-export const coveredAskPrefix = (key) => `${key} is already covered`;
+// It carries the record's `delivered` (delivered.mjs deliveredOf) where merged PRs already meet every criterion.
+export function mostlyCovered(r) {
+  const over = coverageOf(r).filter((c) => c.ratio >= COVERED_SHARE).sort((a, b) => b.ratio - a.ratio)[0] ?? null;
+  return over && r.delivered?.by?.length ? { ...over, delivered: r.delivered } : over;
+}
+// What admit refuses a mostly covered ticket with, and how the one needs-you question it asks starts.
+export const coveredWhy = (c) => (c.delivered
+  ? `already delivered by ${c.delivered.by.map((b) => `${b.ticket ? `${b.ticket} ` : ''}#${b.pr}: ${b.files.join(', ')}`).join('; ')}`
+  : `already covered by ${c.path}: ${c.share}`);
+export const isCoveredAsk = (key, text) => ['covered', 'delivered'].some((w) => String(text ?? '').startsWith(`${key} is already ${w}`));
 export const COVERED_CHOICES = ['build', 'narrow', 'drop'];
 
 // ---- one-off grants: a step the person approved in an answer to a park, carried to the next worker's
@@ -1080,6 +1086,11 @@ export const sessionPark = (question) => LANE_C.test(question) || (LANE_D.test(q
 // no worker has anything to do on it. A requeue only parks it again, so drop is its recommendation.
 const NO_WORKER_WORK = /\bno (?:more |further )?worker work\b|\bnothing (?:left )?for (?:a |the |any )?worker\b|\b(?:take|drop|remove) (?:it|this(?: ticket)?|[A-Z][A-Z0-9]*-\d+) (?:off|out of|from) (?:the |its |this )?(?:autopilot )?(?:queue|batch)\b/i;
 export const noWorkerWork = (question) => NO_WORKER_WORK.test(String(question ?? ''));
+const DROP_DOES = 'drop takes it out of the batch and removes its clean worktree, and leaves Jira as it is';
+// Why drop is the recommended answer to a park, or null where it is not: no worker work is left, or
+// merged PRs already delivered the ticket (covered.mjs coveredPark).
+export const dropAdvice = (question) => (noWorkerWork(question) ? `its worker says nothing is left for a worker to do, so sending it back would only stop it again: ${DROP_DOES}`
+  : /^already delivered by /.test(String(question ?? '')) ? `merged PRs already delivered it, so a worker would only build it again: ${DROP_DOES}` : null);
 
 // The step a park says only a person or another account takes ("No worker can run it", "only a person
 // with org access can do this", "only agent-pullbot can post it"), as the sentence that says so, or

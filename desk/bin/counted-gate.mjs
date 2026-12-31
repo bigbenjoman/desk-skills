@@ -7,12 +7,16 @@
 import { acceptOnly } from './accept-gaps.mjs';
 import {
   errorLinesOf,
+  externalOpens,
+  gapsAlone,
+  gapsLeftSaid,
   headVerdict,
   nothingToWork,
   openFindings,
   personGapsIn,
   postsAt,
   reviewGaps,
+  SETTLE_IT,
   staleLines,
 } from './fix-tries.mjs';
 import {
@@ -91,7 +95,7 @@ export function otherGapReview(s, reviews, { head, handle, required = [], adviso
   const leaves = (x) => !!x && (n(parseVerdict(x.body)?.gaps) > 0 || reviewGaps(x.body).length > 0);
   const external = red.filter((x) => x.kind === 'external').map(({ login }) => ({ login, body: headVerdict({ head, posts: postsAt(reviews, login, head) })?.body }));
   const by = countedGate(s, gate), counted = by && countedReview(by.counts, reviews, { head, reviewers });
-  const review = [...external, counted, reviewerVerdicts(s, gate, { head, reviews, handle, reviewers }).open?.review].find(leaves);
+  const review = [...external, counted, ...reviewerVerdicts(s, gate, { head, reviews, handle, reviewers }).opens.map((x) => x.review)].find(leaves);
   return { review: review && !loginIn(review.login, handle) ? { login: review.login, body: review.body } : null, missing: by?.counts.gaps > 0 && !leaves(counted) ? by.name : null };
 }
 
@@ -102,32 +106,49 @@ const clean = (v, head) => verdictAt(v, head, markerClean(v)).clean;
 // The accounts a gate reads: the one its line names, else §4 Gate reviewers'; [] where neither says, which
 // is any account (the row's `any`).
 const readBy = (gate, reviewers) => { const named = reviewFrom(gate.line); return named ? [named] : String(reviewers ?? '').split(',').map((x) => x.trim()).filter(Boolean); };
-// What every red review gate of `s` has at the head, however its line words it: a verdict check's, and an
-// approval check's whose line says the verdict is missing, not clean, or counts what it leaves (`counted`).
-// Each gate's `review` is the latest verdict of the accounts it reads, `own` where desk posted it, or null
-// with none: { open, passed }. `open`: the first gate ({ name, line, counted, review, own }) whose review
-// leaves a finding, deferral or gap (nothingToWork), or null. `passed`: the stuck call where every one's is
-// another account's and clean, so their runs ended before those reviews and no review try is owed, else null.
-// `quote`: the red verdict and approval checks, whatever their lines say, whose verdict leaves one of those,
-// for every fix try sent beside them to quote (fix-tries.mjs quoteVerdicts).
-// gate: { required, advisory, stateChecks }.
-export function reviewerVerdicts(s, gate, { head, reviews, handle, reviewers = null }) {
-  const at = verdictsAt(reviews, head), lines = redLines(s, gate);
+// What every red review gate of `s`, a verdict check or an approval check, has at the head: { opens, passed }.
+// Each gate's `review` is the latest verdict of the accounts it reads, `own` where desk posted it, or null with
+// none; a gate that counts a review with no verdict marker has that one (countedReview).
+// `opens`: every gate ({ name, line, counted, review, own }), whatever its line says or asks, whose review
+// leaves a finding, deferral or gap (nothingToWork), once for each review it reads. Each may send a fix try, and
+// every try sent beside them quotes them all (fix-tries.mjs quoteVerdicts).
+// `passed`: the stuck call where every verdict check's review, and that of every approval check whose line says
+// the verdict is missing, not clean, or counts what it leaves (`counted`), is another account's and clean, so
+// their runs ended before those reviews and no review try is owed, else null.
+// gate: { required, advisory, stateChecks }. `carried`: desk's verdict on an older head that still holds at this
+// one ({ id, login, at, verdict, body }), read as the oldest there, or null.
+export function reviewerVerdicts(s, gate, { head, reviews, handle, reviewers = null, carried = null }) {
+  const at = [...(carried ? [carried] : []), ...verdictsAt(reviews, head)], lines = redLines(s, gate);
   const reads = (x) => {
-    const read = readBy(x, reviewers);
-    const review = at.findLast((r) => !read.length || loginIn(r.login, read)) ?? null;
-    return { ...x, counted: !!countedIn(x.line), review, own: !!review && loginIn(review.login, handle) };
+    const read = readBy(x, reviewers), counts = countedIn(x.line);
+    const review = at.findLast((r) => !read.length || loginIn(r.login, read))
+      ?? (counts ? countedReview(counts, reviews, { head, reviewers: read.length ? read.join(',') : null }) : null);
+    return { ...x, counted: !!counts, review, own: !!review && loginIn(review.login, handle) };
   };
-  const red = (kinds) => stateFailing(evaluateGate(s.checks ?? [], gate).failing, gate.stateChecks).filter((x) => kinds.includes(x.kind))
-    .map(({ name }) => reads({ name, line: lines.find((x) => x.name === name && reviewFrom(x.line))?.line ?? '' }));
+  // An approval check is known by the line that names whose review it reads, else by its first.
+  const red = (kind) => stateFailing(evaluateGate(s.checks ?? [], gate).failing, gate.stateChecks).filter((x) => x.kind === kind).map(({ name }) => {
+    const own = lines.filter((x) => x.name === name);
+    return reads({ name, line: (own.find((x) => reviewFrom(x.line)) ?? (kind === 'approval' ? own[0] : null))?.line ?? '' });
+  });
   const said = lines.filter((x) => x.kind === 'approval' && (countedIn(x.line) || uncleanVerdict(x.line)));
-  const gates = [...[...staleLines(lines), ...said].map(reads), ...red(['verdict'])];
-  const leaves = (x) => x.review && !nothingToWork(x.review.verdict);
-  const open = gates.find(leaves) ?? null, quote = red(['verdict', 'approval']).filter(leaves);
-  if (!gates.length || gates.some((x) => x.own || !nothingToWork(x.review?.verdict))) return { open, quote, passed: null };
+  const gates = [...[...staleLines(lines), ...said].map(reads), ...red('verdict')];
+  const seen = new Set();
+  const opens = [...gates, ...red('approval')].filter((x) => {
+    const key = x.review && !nothingToWork(x.review.verdict) ? JSON.stringify([x.name, x.review.login, x.review.id]) : null;
+    return key && !seen.has(key) && seen.add(key);
+  });
+  if (!gates.length || gates.some((x) => x.own || !nothingToWork(x.review?.verdict))) return { opens, passed: null };
   const [{ name, review }] = gates;
-  return { open, quote, passed: { call: 'stuck', act: 'checks', why: `its "${name}" check is red though ${review.login}'s latest verdict at its head ${short(head)} lists no finding, deferral or gap: re-run the check if its run started before that review` } };
+  return { opens, passed: { call: 'stuck', act: 'checks', why: `its "${name}" check is red though ${review.login}'s latest verdict at its head ${short(head)} lists no finding, deferral or gap: re-run the check if its run started before that review` } };
 }
+// Every verdict the red review gates of `s` read at the head that leaves something open, for a try to quote:
+// reviewerVerdicts' `opens` (`of`: its reviews), then those of the checks an outside reviewer's review clears
+// (externalOpens, whose `clean` and `external(login)` these are).
+export const openVerdicts = (s, gate, of, { clean, external }) => [...reviewerVerdicts(s, gate, of).opens, ...externalOpens(s, { ...gate, clean, external })];
+// Whether a verdict quoted beside a try (quoteVerdicts), or as one, goes with its gaps' places: only under §3
+// autopilot-judgement are those gaps the worker's to close.
+// -> { workerMay }, the §3 grants that say which of them still are not, or null.
+export const placesOn = ({ gapPlaces, judgement, workerMay }) => (gapPlaces && judgement === 'yes' ? { workerMay } : null);
 // The stuck call for a gate (`gate`, countedGate's or staleGate's) that reads only another account's review
 // while desk's own verdict at the head is clean, or null. That account is the one the gate's line names, else
 // §4 Gate reviewers', else the one that posted `review`, the review it counts. Where that account has a
@@ -153,5 +174,6 @@ export function outsideGaps(call, gate, review) {
   return { call: 'stuck', act: 'review', why: `its "${gate.name}" check counts gaps in ${review.login}'s review, and accepting one on the PR does not clear it: ${call.why}. Tell ${review.login} your call on each, and ask for a fresh review of the head` };
 }
 // The stuck call for a red review gate nothing was sent for, in the gate's own words, where it has any, rather
-// than as an approval.
-export const countedStuck = (gate, review) => ({ call: 'stuck', act: 'settle', why: `its "${gate.name}" check ${gate.line ? `says: ${gate.line}` : 'is red:'} ${review ? `${review.login}'s review at the head lists nothing a fix worker may take` : 'No review at the head that desk can read lists it'}, so settle it on the PR, or ask for a fresh review of the head` });
+// than as an approval. `personGaps`: every requirement gap is the person's (§3 autopilot-judgement is not yes), so a
+// review that leaves gaps alone has them named.
+export const countedStuck = (gate, review, personGaps = false) => ({ call: 'stuck', act: 'settle', why: `its "${gate.name}" check ${gate.line ? `says: ${gate.line}` : 'is red:'} ${review ? `${review.login}'s review at the head ${personGaps && gapsAlone(review.body) ? gapsLeftSaid(review.body) : 'lists nothing a fix worker may take'}` : 'No review at the head that desk can read lists it'}, ${SETTLE_IT}` });

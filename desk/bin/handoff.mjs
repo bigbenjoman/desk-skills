@@ -16,6 +16,7 @@ import {
   leverValue,
   stateDir,
 } from './desk-env.mjs';
+import { ownElsewhere, prWords } from './competing-pr.mjs';
 import { prsNaming } from './recoveries.mjs';
 import {
   REMOTE_GIT_MS,
@@ -41,6 +42,18 @@ export const HANDOFF_STAGES = Object.freeze(Object.fromEntries(RESUME_STAGES.map
 export const handoffStage = (v) => roundStage(String(v ?? '').replace(/^\s*stage\s+/i, ''));
 
 export const handoffPath = (stateDir, key) => join(stateDir, 'handoffs', `${key}.json`);
+
+// A handoff starts one session. Its start records it used (handoff_used), and a new handoff clears that
+// (HANDOFF_UNUSED). A used one starts another session only on a retry queue.mjs requeue recorded
+// (handoff_retry: { at, why }), which that start spends.
+export const HANDOFF_UNUSED = Object.freeze(['handoff_used=null', 'handoff_retry=null']);
+export const handoffSpent = (stage, session = null) => [`handoff_used=${JSON.stringify({ stage: String(stage), session, at: new Date().toISOString() })}`, 'handoff_retry=null'];
+// Why ticket `t`'s pending handoff may start no session, or null where it may.
+export function usedHandoff(t) {
+  const u = t.handoff_used;
+  if (!u || t.handoff_retry) return null;
+  return `handoff to Stage ${t.handoff_stage}: it already started ${u.session ? `session ${u.session}` : 'a session'} at ${u.at}, and no retry of it is recorded, so no second session was spawned. queue.mjs requeue ${t.key} records one and starts it again`;
+}
 
 const list = (v) => (Array.isArray(v) ? v : v == null || v === '' ? [] : [v]).map((x) => String(x).trim()).filter(Boolean);
 
@@ -423,7 +436,8 @@ export function answerEntriesSince(brief, since) {
 
 // The last round's summary: the stage it reached, the park question and its answer, and the branch
 // and its commits.
-export function renderLastRound({ key, round, answers, branch, worktree, base, commits, resumePath }) {
+export function renderLastRound({ key, round, answers, branch, worktree, base, commits, resumePath, competing = null }) {
+  const at = roundStage(round.stage);
   const items = (xs, none) => (xs.length ? xs.map((x) => `- ${x}`) : [`- ${none}`]);
   return [
     `## Last round: this session resumes at Stage ${round.stage}`,
@@ -431,7 +445,7 @@ export function renderLastRound({ key, round, answers, branch, worktree, base, c
     `The last round of ${key} reached Stage ${round.stage} and parked. This session starts at Stage ${round.stage} rather than Stage 0: ` +
       `do not redo the stages before it. Check git status and git log in your worktree, and read your resume file ${resumePath} where there is one.`,
     '',
-    ...(roundStage(round.stage) === '7' ? pushFirst(null) : roundStage(round.stage) === '4b' && commits?.length ? pushFirst(null, '4b') : []),
+    ...(at === '7' || (at === '4b' && (commits?.length || competing?.theirs?.length)) ? pushFirst(null, at, { key, branch, competing }) : []),
     '### Park question',
     '',
     round.question || 'not recorded',
@@ -465,14 +479,33 @@ export function renderNoResume({ round, why, path }) {
 // What a Stage 7 or Stage 4b session does before any review round: its work goes onto origin and into a
 // draft PR first, so a handoff partway through the round loses nothing, and the pass has a pushed head
 // to send to a review try if the stage keeps handing off (pass.mjs handedOff). `pr` is the ticket's open
-// PR, or null.
-export function pushFirst(pr, stage = '7') {
+// PR, or null. `competing` is the pass's search of every author's open PRs for the ticket `key` (pass.mjs
+// competingFor), { theirs, own } or { failed }: another author's PR stops the push and any PR, and a
+// failed search is said as one, never as no PR. One of the ticket's own on `branch` is its PR where `pr` is null.
+export function pushFirst(pr, stage = '7', { key, branch, competing = null } = {}) {
   const self = stage === '4b';
+  const check = `node ~/.claude/desk/bin/competing-pr.mjs ${key}`;
+  if (competing?.theirs?.length) {
+    const many = competing.theirs.length > 1;
+    return [
+      '### Before any push: another open PR names this ticket',
+      '',
+      `${prWords(competing.theirs)} ${many ? 'are' : 'is'} open and ${many ? 'name' : 'names'} ${key}. Do not push, and do not open a PR. Run \`${check}\`, which looks again, and park on the \`AUTOPILOT_PARK:\` line it prints, ` +
+        `unless an answer in this briefing already settles ${many ? 'each of those PRs' : 'that PR'} by number, or it now finds none. Only then carry on: push and open the draft PR before you run any review ${self ? 'seat' : 'round'}, running it again immediately before that push.`,
+      '',
+    ];
+  }
+  const mine = pr ?? competing?.own?.find((p) => p.head === branch)?.number ?? null;
+  const found = competing?.failed != null
+    ? [`The pass could not search the open PRs for ${key} (${competing.failed}). That is not proof there is none.`, '']
+    : mine == null && competing?.own?.length ? [`${ownElsewhere(key, competing.own)} The rest of this section is for that second case.`, ''] : [];
   return [
     '### Before any review round',
     '',
-    pr != null
-      ? `Your PR #${pr} is open on this branch. Push every commit not on it yet (push-retry.mjs, after the Stage 5 file's §4 base check) before you ${self ? 'run any review seat' : 'start a review round'}, so a handoff partway through the round loses no work.`
+    ...found,
+    ...(mine != null ? [] : [`Immediately before the first push, and again before \`gh pr create\`, run \`${check}\`: another author's PR may have opened since this briefing was written. Exit 0: carry on. Exit 3 (another author's PR) or 4 (the search failed): do not push or open a PR, and park on the line it prints, unless an answer here already settles that PR by number.`, '']),
+    mine != null
+      ? `Your PR #${mine} is open on this branch. Push every commit not on it yet (push-retry.mjs, after the Stage 5 file's §4 base check) before you ${self ? 'run any review seat' : 'start a review round'}, so a handoff partway through the round loses no work.`
       : self
         ? 'The branch has commits and no PR yet: push it (push-retry.mjs, after the Stage 5 file\'s §4 base check) and open the draft PR (desk-pr) before you run any review seat, then carry on with self-review. The PR stays in draft, and its body is finished at Stage 7: a handoff partway through self-review then loses no work, and the next session finds the PR.'
         : 'Where the branch has commits and no PR yet, push it (push-retry.mjs, after the Stage 5 file\'s §4 base check) and open the draft PR (desk-pr) before you run any review round, then post the review on it once the round is done: a handoff partway through the round then loses no work, and the next session finds the PR.',
@@ -514,8 +547,8 @@ function movedLines(m, items) {
 // The briefing: the ticket key, its acceptance criteria, the branch and its commits, the lane, the
 // verification results, the self-review findings so far, the review seats and verdict draft of a round
 // in progress, and the evidence paths, and nothing else. A Stage 7 briefing opens with pushFirst(pr), and
-// so does a Stage 4b one with committed work.
-export function renderHandoff({ key, stage, data, branch, worktree, base, commits, pr = null }) {
+// so does a Stage 4b one with committed work, or with another author's open PR for the ticket.
+export function renderHandoff({ key, stage, data, branch, worktree, base, commits, pr = null, competing = null }) {
   const items = (xs, none) => (xs.length ? xs.map((x) => `- ${x}`) : [`- ${none}`]);
   return [
     `## Handoff: this session starts at Stage ${stage}`,
@@ -537,7 +570,7 @@ export function renderHandoff({ key, stage, data, branch, worktree, base, commit
     '',
     ...(data.midStage ? [`### Left of Stage ${stage}`, '', ...items(data.midStage.left, 'not recorded'), ''] : []),
     ...(data.moved ? movedLines(data.moved, items) : []),
-    ...(stage === '7' || (stage === '4b' && (commits.length || pr != null)) ? pushFirst(pr, stage) : []),
+    ...(stage === '7' || (stage === '4b' && (commits.length || pr != null || competing?.theirs?.length)) ? pushFirst(pr, stage, { key, branch, competing }) : []),
     '### Ticket',
     '',
     key,

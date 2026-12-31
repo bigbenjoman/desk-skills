@@ -49,12 +49,14 @@
 import { cutText } from '../cut-text.mjs';
 import { draftHoldOn, draftHoldPast, draftReleased, mergeFirstIn, overWords, refOf, unreadWords } from '../draft-hold.mjs';
 import { undraftCall, undraftComment, personHold, redraftAsk, redraftAnswered, repairSaid, verdictReadAt, verdictAtHead } from '../undraft.mjs';
-import { acceptedGaps, draftHasGaps, reviewFix, instructionFix, conflictFix, syncFix, renamesFix, reviewTry, seatTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, personState, prInConflict, treeConflicting } from '../fix-tries.mjs';
+import { acceptedGaps, draftHasGaps, reviewFix, instructionFix, conflictFix, syncFix, renamesFix, reviewTry, seatTry, draftChecksFix, draftGateTry, quoteVerdicts, besideReview, captureTry, outsideRerunWait, personState, prInConflict, treeConflicting } from '../fix-tries.mjs';
 import { gapPlacesAt } from '../gap-places.mjs';
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { dragCells, dragFiles } from '../evidence.mjs';
 import { FOLLOW_ON_MAX } from '../harvest.mjs';
 import { set, say, waitOn, cloudHead, verdictHandle, sessionLogin, UPLOAD_STEP, uploadPr, staleUpload, judgeDisputes } from './shared.mjs';
+import { placesOn } from '../counted-gate.mjs';
+import { draftVerdictCall, quotable, withBeside } from './fix-tries.mjs';
 
 const out = (line) => ({ type: 'out', line });
 const waiting = (cause, line) => waitOn(null, cause, line);
@@ -64,6 +66,31 @@ const cap = (s) => `${s[0].toUpperCase()}${s.slice(1)}`;
 // The undraft calls that act on a draft: undraft it, re-run or build its checks, or send it to a review
 // or fix worker. A person's hold stops every one of them, so each is checked against the PR's events.
 const UNDRAFT_ACTS =['ready', 'findings', 'checks', 'review', 'conflict', 'sync', 'rerun', 'repair', 'cancel', 'build', 'rebuilt', 'evidence', 'evidence-failed', 'capture', 'upload'];
+
+// The calls the fix try for a red review gate's open verdict comes ahead of, since a draft whose review leaves
+// work is not ready for any of them (a `findings` or `checks` call's own fix goes first). A person's call is one
+// of them but for these acts, which no change to the code settles.
+const AFTER_VERDICT = ['ready', 'review', 'capture', 'upload', 'evidence', 'evidence-failed', 'person'];
+const NO_FIX_ACTS = ['setup', 'conflict', 'push', 'trigger'];
+
+// What the verdicts that draft `s`'s red review gates read at its head give it, off its view `v`, as a ready PR's
+// do (pass/fix-tries.mjs): { opens, quote, call }. `opens`: each that leaves something open, [] where undraftCall's
+// answer `c` waits on none. `quote(rf)`: the try `rf` quoting them all. `call(skip)`: draftVerdictCall's answer.
+// `comments(id)`: a review's inline comments.
+function gateVerdicts(t, s, v, c, { cfg, gates, dry, reads }, comments) {
+  const head = v.headRefOid, n = s.pr;
+  if (s.head !== head || !['findings', 'checks', ...AFTER_VERDICT].includes(c.call) || (c.call === 'person' && NO_FIX_ACTS.includes(c.act))) return { opens: [] };
+  const conf = { gate: gates, stateChecks: cfg.stateChecks, handle: cfg.handle, gateReviewers: cfg.gateReviewers, judgement: cfg.judgement, workerMay: cfg.workerMay, gapPlaces: cfg.gapPlaces, clean: cfg.clean, dry };
+  // Findings a review of an older head left, which hold here too, are not among the verdicts at this one.
+  const older = c.call === 'findings' && c.verdict?.sha && !String(head).startsWith(c.verdict.sha);
+  const login = older ? v.reviews.find((r) => r.id === c.reviewId)?.author?.login : null;
+  const carried = login ? { id: c.reviewId, login, at: null, verdict: c.verdict, body: c.review } : null;
+  const fb = { head, carried, payload: { data: { repository: { pullRequest: { headRefOid: head, reviews: { nodes: v.reviews ?? [] } } } } } };
+  const accepted = () => acceptedGaps(t, v, { logins: cfg.handle, head });
+  const opens = quotable(t, s, conf, fb);
+  return { opens, quote: (rf) => quoteVerdicts(rf, opens, accepted, placesOn(conf)),
+    call: (skip) => draftVerdictCall(t, s, conf, fb, { comments, accepted, outside: () => reads.outside?.(n, head, t.key) ?? null, title: () => reads.title?.(t.key) ?? null, settled: () => reads.settled?.(t.key) ?? [], moves: () => reads.baseMoves(t, head) }, skip) };
+}
 
 // The queue write that keeps a draft's undraft record `rec` on ticket t, or null when the record already
 // says it (its `at` aside) or on a dry run.
@@ -236,12 +263,25 @@ export function* decideUndraft(snap) {
     // draft, where the draft would otherwise go to a fix worker or the person over its checks. That try
     // acts on the draft whatever the call, so it too is checked against the PR's events.
     const gateFix = ['checks', 'person'].includes(c.call) && s.head === head ? draftGateTry(t, s, { ...snap.gates, stateChecks: cfg.stateChecks }) : null;
+    // An interactive desk-review posts its P0s and P1s inline: unread, they leave only the body's. Each review's
+    // are read once: reviewFix may run twice when a judge upholds a dispute (judgeDisputes' refix).
+    const unreadComments = [], commentsRead = new Map();
+    const commentsOf = (id) => {
+      if (commentsRead.has(id)) return commentsRead.get(id);
+      const r = reads.reviewComments(id, { key: t.key, pr: n });
+      if (r.error) unreadComments.push(out(`undraft: PR #${n} (${t.key}): its review's inline comments could not be read (${r.error}), so only its body's findings count`));
+      commentsRead.set(id, r.comments);
+      return r.comments;
+    };
+    // An open verdict a red review gate reads may send a fix try whatever the call, so it is checked against
+    // the PR's events too.
+    const verdicts = gateVerdicts(t, s, v, c, snap, commentsOf);
     // A hold the record gives is read against the events too: a redraft whose reason was posted asks for a
     // fix try with that reason, not a hold only the person releases, and one a fix try has had holds no
     // more.
     let hold = personHold(t, n);
     let asked = null, until = null;
-    if (hold || UNDRAFT_ACTS.includes(c.call) || gateFix) {
+    if (hold || UNDRAFT_ACTS.includes(c.call) || gateFix || verdicts.opens.length) {
       const ev = yield { type: 'events', key: t.key, t, pr: n };
       if (ev.unread != null) { yield out(`undraft: PR #${n} (${t.key}) stays draft for now: its events, which say whether a person put it back to draft, could not be read (${ev.unread}); the next pass tries again`); continue; }
       const past = draftHoldPast(t, n, ev.redrafts);
@@ -268,45 +308,61 @@ export function* decideUndraft(snap) {
     // as out of draft. A review at the head with findings is not held: the hold is for a review that is
     // missing or stale, and those findings are the fix worker's whatever the reviewer check says.
     const held = !hold && !asked && ['review', 'checks'].includes(c.call) && s.head === head && snap.gatedByReviewer(s);
-    yield { type: 'gate-hold', key: t.key, t, s, on: held };
+    // Nor is one whose review gate reads an open verdict: its fix try goes, whoever posted it. Not while the
+    // draft waits on a check the outage step re-ran, or the rows a checks fix reads do not parse.
+    const open = !hold && !asked && !gateFix && verdicts.opens.length > 0 && !(c.call === 'checks' && (snap.outageRerun?.includes(n) || snap.fixRowErrors.length));
+    const theirs = open && (held || AFTER_VERDICT.includes(c.call)) ? yield* verdicts.call() : null;
+    const verdictTry = theirs?.call === 'requeue';
+    yield { type: 'gate-hold', key: t.key, t, s, on: held && !verdictTry };
     // Unless the check fails only because the gate counts another account: the merge driver still
     // counts desk's verdict, so a head with none that holds still gets its review while the gate is red.
-    const gated = held && !(c.call === 'review' && snap.reviewerMismatch);
+    const gated = held && !verdictTry && !(c.call === 'review' && snap.reviewerMismatch);
+    const checksCtx = () => ({ repo: snap.repo, base: snap.base, ...snap.gates, mergeExtra: snap.mergeExtra ?? [], ...snap.clearsRows, stateChecks: cfg.stateChecks, builds: [], behind, ...reads.baseReads(head), ...(snap.outage?.size ? { outage: snap.outage } : {}) });
+    // The checks beside the review gates that only the person clears, where a try for a verdict goes ahead of them.
+    let aside = c.call === 'person' && c.act === 'checks' ? c : null;
     // A P0 or P1 in the review at its head, or under §3 autopilot-judgement yes a gap, goes back to a
     // fix worker, which reviews its new head again.
-    // An interactive desk-review posts its P0s and P1s inline: unread, they leave only the body's.
-    const unreadComments = [];
-    // Read once: reviewFix may run twice when a judge upholds a dispute (judgeDisputes' refix).
-    let commentsRead;
-    const comments = () => (commentsRead ??= { got: readComments() }).got;
-    const readComments = () => {
-      const r = reads.reviewComments(c.reviewId, { key: t.key, pr: n });
-      if (r.error) unreadComments.push(out(`undraft: PR #${n} (${t.key}): its review's inline comments could not be read (${r.error}), so only its body's findings count`));
-      return r.comments;
-    };
     // A red required check goes to a fix worker, and a head with no verdict to read to a review worker.
     let rf = null;
     if (hold) rf = null;
+    else if (verdictTry) {
+      rf = theirs;
+      // Recorded as the findings it is: `ready`, kept on a draft, would read as the person putting it back.
+      if (AFTER_VERDICT.includes(c.call)) {
+        const { held_by: _, ...kept } = rec;
+        rec = { ...kept, call: 'findings', act: 'settle', why: theirs.fix.what, action: `settle the findings on #${n}` };
+      }
+    }
     // Ahead of the review fix below, so gaps the review that holds at its head left go with it, each with its places.
     else if (asked) rf = { call: 'requeue', fix: instructionFix(t, { pr: n, head, ready: false, answer: asked.why, from: 'redraft', by: asked.by, redraft_at: asked.at, places: cfg.gapPlaces ? gapPlacesAt(t, v, { logins: cfg.handle, carry, gates: { ...snap.gates, stateChecks: cfg.stateChecks, reviewers: cfg.gateReviewers }, status: s }) : null }) };
     else if (gated) rf = null;
     else if (gateFix) rf = gateFix;
     else if (c.call === 'findings') {
-      const fixFor = (tk) => reviewFix(tk, { pr: n, head, verdict: c.verdict, body: c.review, comments }, { judgement: cfg.judgement, workerMay: cfg.workerMay, gapPlaces: cfg.gapPlaces, outside: () => reads.outside?.(n, head, t.key) ?? null, title: () => reads.title?.(t.key) ?? null, settled: () => reads.settled?.(t.key) ?? [],
+      const fixFor = (tk) => reviewFix(tk, { pr: n, head, verdict: c.verdict, body: c.review, comments: () => commentsOf(c.reviewId) }, { judgement: cfg.judgement, workerMay: cfg.workerMay, gapPlaces: cfg.gapPlaces, allP2: verdicts.opens.some((x) => x.own), outside: () => reads.outside?.(n, head, t.key) ?? null, title: () => reads.title?.(t.key) ?? null, settled: () => reads.settled?.(t.key) ?? [],
         // The gaps the person accepted since the review, read off this same PR view: no fix try for them (DS-1674).
         // With settleAcceptance's logins (cfg.handle), never the widened `handle`: a gap is dropped only where
         // that step can send the worker that records it.
         accepted: () => acceptedGaps(tk, v, { logins: cfg.handle, head }) });
       rf = yield* judgeDisputes(t, fixFor(t), { pr: n, head, body: c.review, dry: snap.dry, refix: fixFor });
+      if (open && rf?.call === 'requeue') rf = verdicts.quote(rf);
+      else if (open) {
+        const other = yield* verdicts.call(rf ? [c.reviewId] : []);
+        if (other?.call === 'requeue') rf = other;
+      }
     }
     // A draft the outage step re-ran this pass, its hold cleared, waits for that run, as a ready PR does.
     else if (c.call === 'checks' && snap.outageRerun?.includes(n)) rf = null;
     else if (c.call === 'checks' && !snap.fixRowErrors.length) {
       // A check the outage step holds (pass/fix-tries.mjs decideOutage) is held here too, with no fix try.
-      const ctx = { repo: snap.repo, base: snap.base, ...snap.gates, mergeExtra: snap.mergeExtra ?? [], ...snap.clearsRows, stateChecks: cfg.stateChecks, builds: [], behind, ...reads.baseReads(head), ...(snap.outage?.size ? { outage: snap.outage } : {}) };
+      const ctx = checksCtx();
       const driver = reads.driver(n, head);
       const changed = yield { type: 'pr-files', key: t.key, pr: n, head };
       rf = draftChecksFix(t, { pr: n, head, failing: [...c.failing, ...(c.state ?? [])], checks: s.checks }, { ...ctx, classRerun: { perm: cfg.rerun, ...driver, classes: typeof snap.failureClass === 'function' ? snap.failureClass(t) : snap.failureClass, changed } });
+      // With none of them a worker's, the verdict's try goes; with no answer for them, what it leaves the person.
+      if (open && (!rf || (rf.call === 'stuck' && rf.act === 'checks'))) {
+        const other = yield* verdicts.call();
+        if (other?.call === 'requeue') { aside = rf; rf = other; } else rf ??= other;
+      }
     } else if (c.call === 'review') {
       // A head that merges from the base alone moved since its last clean verdict says its try is free.
       const cleanAt = verdictAtHead(v.reviews ?? [], handle, head, String(cfg.clean ?? '').trim(), carry).cleanAt;
@@ -331,6 +387,12 @@ export function* decideUndraft(snap) {
     else if (c.call === 'sync') rf = syncFix(t, { pr: n, head, base: c.base, why: c.why });
     // Screenshots nobody took go to a capture worker, once per PR.
     else if (c.call === 'capture') rf = captureTry(t, { pr: n, head, files: c.files });
+    // A try for a verdict leaves the person the checks beside the review gates that only they clear, as a ready PR's does.
+    if (open && rf?.call === 'requeue') {
+      const left = aside && { call: 'stuck', act: 'checks', why: aside.why, ...(aside.checks ? { checks: aside.checks } : {}),
+        not_mine: (aside.checks ?? []).map((f) => ({ name: f.name, command: f.command ?? 'it is with the person', state: true })) };
+      rf = withBeside(rf, besideReview(t, { ...s, isDraft: false }, { ...checksCtx(), ...reads.driver(n, head), rerunsRun: false }) ?? left);
+    }
     yield* unreadComments;
     // A stuck reason holds only while the call at this head still gives one: with no fix answer here,
     // whatever it was stuck on was fixed by hand, and the undraft call says what holds it now (red
