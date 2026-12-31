@@ -11,8 +11,12 @@
 //               "hidden_tests": {"dir": "<directory holding the copies>", "files": ["<repo path>", …],
 //                                "run": ["<repo path>", …]}}]}
 // Each file's copy is <dir>/<repo path>. `run` (default: every file) names the files handed to the
-// test command; the rest (fixtures, helpers) are only copied in. The repo needs a desk config on this machine: its §2 Primary
-// repo root is where the base is fetched from and its §4 Unit tests are what score the hidden tests.
+// test command; the rest (fixtures, helpers) are only copied in. A task bench-build.mjs froze (one with a
+// `pr`) also names the test commands a run may use (`test_commands`) and what the hidden tests compare
+// that the ticket does not say (`compared`), and its prompt ends with both; one that lacks either is
+// refused. A hand-written task's prompt ends with its repo's test commands. The repo needs a desk config
+// on this machine: its §2 Primary repo root is where the base is fetched from and its §4 Unit tests are
+// what score the hidden tests.
 //
 // A task's result is one of: accepted (every hidden test passed), rejected (one failed) or failed
 // (the run errored, timed out or was stopped, or the hidden tests could not finish), and failed counts
@@ -80,6 +84,7 @@ import { endpointArms, providersPath } from './bench-endpoint.mjs';
 import { endpointRow, isEndpointKind } from './endpoint-subscriptions.mjs';
 import { seededRandom } from './seeded-random.mjs';
 import { tallyChecks, UNFINISHED } from './bench-checks.mjs';
+import { testNotes } from './bench-texts.mjs';
 
 const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)));
 const USAGE = 'usage: bench.mjs --tasks <file.json> --arm <name>[=<model>[:<effort>]] [--arm …] --max-budget-usd <usd> [--total-budget-usd <usd>] [--out <dir>] [--timeout <seconds>] [--seed <n>] [--plans <file>] [--providers <file>]';
@@ -170,8 +175,36 @@ export function armOrder(arms, seed, taskId) {
 
 export const PACKET_HEADING = '## Task packet';
 
-// The prompt an arm starts from: the ticket text, with the task's packet after it on a packet arm.
-export const promptFor = (task, arm) => (arm.brief === 'packet' ? `${task.prompt}\n\n${PACKET_HEADING}\n\n${task.packet.trim()}` : task.prompt);
+// The prompt an arm starts from: the ticket text, with the task's packet after it on a packet arm, then
+// how the work is tested (bench-texts.mjs testNotes), where the task records it. An arm with `direct` has
+// no with-lock.sh to run a test command through.
+export const promptFor = (task, arm) => [task.prompt, ...(arm.brief === 'packet' ? [`${PACKET_HEADING}\n\n${task.packet.trim()}`] : []), testNotes(task, { direct: arm.direct })].filter(Boolean).join('\n\n');
+
+// The task with a prompt that asks for something other than its ticket's build: how that is tested goes.
+export const withPrompt = (task, prompt) => ({ ...task, prompt, test_commands: undefined, compared: undefined });
+
+// The commands a run may use for the repo's §4 Unit tests. -> [{ dir, cmd }]
+export const testCommands = (repo) => repo.items.map(({ dir, cmd }) => ({ dir, cmd: `${repo.prefix ? `${repo.prefix} ` : ''}${cmd}` }));
+
+// Refuses `old`, the tasks of set `file` frozen before a prompt said how the work is tested, with the
+// command that freezes them again. A calibrated set's tasks are frozen in the set it came from.
+export function freezeAgain(file, old) {
+  if (!old.length) return;
+  const { calibration } = JSON.parse(readFileSync(file, 'utf8'));
+  const set = calibration?.source ? resolve(dirname(file), calibration.source) : resolve(file);
+  throw new Error(`refusing to start: ${old.length} task(s) were frozen before a prompt said how the work is tested, so a good model would fail them. Freeze them again${calibration ? ', then calibrate that set again with bench-calibrate.mjs run' : ''}:\n`
+    + `node bench-build.mjs --set ${set} --rewrite ${old.map((t) => `--pr ${t.repo}#${t.pr ?? '<n>'}`).join(' ')}`);
+}
+
+// The tasks as their prompts are made from them: one written by hand, which records no test commands,
+// gets its repo's. A frozen one that lacks what its prompt gives is refused. `repos` keeps each repo read.
+export function toldTasks(file, tasks, repos = new Map()) {
+  freezeAgain(file, tasks.filter((t) => t.pr !== undefined && !(t.compared && t.test_commands)));
+  return tasks.map((t) => {
+    if (!repos.has(t.repo)) repos.set(t.repo, readRepo(t.repo));
+    return t.test_commands ? t : { ...t, test_commands: testCommands(repos.get(t.repo)) };
+  });
+}
 
 // What makes a stored result the same run: the base and everything the arm starts with, its system
 // pack included where it has one.
@@ -510,16 +543,17 @@ export function spendGuard({ settings, ledger, budget, total, log, plans }) {
 // Runs every task on every arm and writes run.json under the output folder. A caller that chose the
 // tasks itself passes them as `taskList`, the ones it left out (with why) as `leftOut`, and any more
 // paths no arm may read as `secrets`. run.json's `set` says which calibrated tasks these are (`set`, or
-// the task file's own version), for bench-report.mjs.
+// the task file's own version), for bench-report.mjs. A caller's `watch` is told each result that stands,
+// `settled(task id, arm name, status, result)`, the stored ones first, and `due()` is asked before each
+// run: a reason it returns stops the bench there.
 export function runBench(opts, log = () => {}) {
   const settings = Q.quotaSettings();
   const ledger = Q.ledgerPath();
   log(Q.settingsLine(settings));
-  const tasks = opts.taskList ?? loadBenchTasks(opts.tasks);
-  const set = opts.set ?? calibrationOf(opts.tasks);
   const repos = new Map();
+  const tasks = toldTasks(opts.tasks, opts.taskList ?? loadBenchTasks(opts.tasks), repos);
+  const set = opts.set ?? calibrationOf(opts.tasks);
   for (const t of tasks) {
-    if (!repos.has(t.repo)) repos.set(t.repo, readRepo(t.repo));
     const { orphans } = testRuns(repos.get(t.repo).items, runFiles(t));
     if (orphans.length) throw new Error(`task ${t.id}: no §4 Unit tests item covers ${orphans.join(', ')}`);
     for (const arm of opts.arms.filter((a) => isEndpointKind(Q.armVendor(a)))) {
@@ -534,6 +568,15 @@ export function runBench(opts, log = () => {}) {
   const guard = spendGuard({ settings, ledger, budget: Number(opts.budget), total: Number(opts.total), log, plans: loadPlans(resolve(opts.plans ?? join(out, 'plans.json'))) });
   const armStops = new Map();
   const retries = [];
+  const dirOf = (task, arm) => join(out, 'runs', `${task.id}.${arm.name}.${runKey(task, arm)}`);
+  const { watch = null } = opts;
+  let halted = null;
+  if (watch) {
+    for (const task of tasks) for (const arm of arms) {
+      const prior = stored(readResult(join(dirOf(task, arm), 'result.json')));
+      if (prior) watch.settled(task.id, arm.name, prior.status);
+    }
+  }
   const report = tasks.map((task) => {
     const repo = repos.get(task.repo);
     const order = armOrder(arms, opts.seed, task.id);
@@ -543,6 +586,8 @@ export function runBench(opts, log = () => {}) {
       let prior = stored(last);
       if (voidStored(arm, dir, prior)) { log(`void ${task.id} (${arm.name}): stored ${prior.status} ran without the arm's ${SYSTEM_FILE}, so it runs again`); prior = null; }
       if (prior) { log(`reuse ${task.id} (${arm.name}): ${prior.status}`); return { arm: arm.name, status: prior.status, reused: true, dir }; }
+      if (!halted && watch) { halted = watch.due(); if (halted) log(`stopped before ${task.id} (${arm.name}): ${halted}`); }
+      if (halted) return { arm: arm.name, status: 'not run', why: `stopped: ${halted}`, dir: null };
       if (!guard.stopped && armStops.has(arm.name)) return { arm: arm.name, status: 'not run', why: `stopped: ${armStops.get(arm.name)}`, dir: null };
       // The guard reads the account the run spends, so an arm with its own environment gives it here too.
       const env = arm.env ? arm.env(armEnv()) : armEnv();
@@ -556,12 +601,13 @@ export function runBench(opts, log = () => {}) {
       writeFileSync(join(dir, 'result.json'), `${JSON.stringify(r, null, 2)}\n`);
       log(`  ${r.status}${r.why ? `: ${r.why}` : ''}${r.quota.points == null ? '' : ` (${r.quota.points} quota points)`}`);
       guard.logStop(paid);
+      watch?.settled(task.id, arm.name, r.status, r);
       if (r.stop_arm) { armStops.set(arm.name, r.stop_arm); log(`stopped ${arm.name}: ${r.stop_arm}`); }
       return { arm: arm.name, status: r.status, why: r.why, quota_points: r.quota.points, dir };
     };
     const runs = [];
     order.forEach((arm, i) => {
-      const dir = join(out, 'runs', `${task.id}.${arm.name}.${runKey(task, arm)}`);
+      const dir = dirOf(task, arm);
       const last = readResult(join(dir, 'result.json'));
       if (last?.status !== 'failed') { runs[i] = start(arm, dir, last); return; }
       retries.push(() => {

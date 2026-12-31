@@ -645,6 +645,20 @@ const { fixBrief, fixTask } = await import('../desk/bin/fix-tries.mjs');
 t('DS-323 AC2 the fix worker\'s briefing quotes the call, and its task is to carry it out', `${fixBrief(i1q).includes(`> ${call323}`)} ${/carry out the person's call on the review gaps of PR #71/.test(fixTask(i1q))} ${/leave the PR in draft/.test(fixTask(i1q))}`, 'true true true');
 t('DS-323 AC2 desk-q no longer counts it as needing you', N.collect({ word: 'iota' }).items.some((i) => i.t.key === 'I-1'), false);
 
+// ---- A draft whose checks were skipped, as CI skips drafts, is no item where desk undrafts it.
+{
+  const skippedRun = (name) => ({ name, status: 'completed', conclusion: 'skipped' });
+  const checks = [skippedRun('tests'), skippedRun('behaviour change')];
+  const tickets = {
+    'S-1': draftPr(3208, checks, { call: 'checks', failing: [], why: 'its checks are not green: required check "tests" has not reported; no check has completed with success', action: 'fix or re-run the checks on #3208' }),
+    'S-2': draftPr(3209, [], { call: 'wait', why: 'checks not listed yet at h3209: required check "tests", which CI skips on a draft; the next pass reads them live', unlisted_since: minsAgo(1) }),
+  };
+  for (const [name, prReady] of [['skipyes', 'yes'], ['skipask', 'ask']]) put(name, { port: 3920, beat: 1, supervised: true, prReady, required: ['tests'], tickets });
+  const items = (word) => N.collect({ word }).items.map((i) => `${i.t.key} ${i.need}`).join(' | ');
+  t('DS-2114 AC2 under pr-ready yes neither the skipped nor the waiting draft is an item', items('skipyes'), '');
+  t('DS-2114 under pr-ready ask the skipped one is still the person\'s to undraft', items('skipask').startsWith('S-1 PR #3208 is a draft, and CI does not run on drafts, so its checks were skipped. Undraft it') && !items('skipask').includes('S-2'), true);
+}
+
 // ---- DS-1241 AC3: the decider's take on a PR's gaps (record answer --by decider) is marked as desk's, not the person's.
 put('dkr', { port: 3910, beat: 1, supervised: true, tickets: {
   'D-1': draftPr(81, passed, { call: 'person', why: 'its review verdict at abc123456 is not clean (gaps=1)', action: 'settle the findings or gaps on #81' }),
@@ -1438,6 +1452,36 @@ const f3 = queueOf('fb1521').tickets['F-3'];
 t('DS-1521 AC2 fix sends the open findings to a worker as the person\'s feedback try, read back from the queue', `${fixed.ok} ${f3.state} ${f3.fix?.kind} ${f3.fix?.person} ${f3.fix?.threads.map((x) => x.id).join('+')}`, 'true triaged feedback true TA+TB');
 const fixedAll = N.record({ word: 'fb1521', ticket: 'F-4', action: 'fix', reads: fbReads() });
 t('DS-1521 AC2 fix on a merge note, which names its first thread only, sends every thread open now', `${fixedAll.ok} ${queueOf('fb1521').tickets['F-4'].fix?.threads.map((x) => x.id).join('+')}`, 'true TA+TB');
+// Beside a red review gate, the person's extra try quotes the latest verdict that gate reads in full,
+// and says no P2 is left out.
+{
+  const AT = 'e'.repeat(40), BOT = 'agent-pullbot', LEFT_OUT = 'P2 findings are not part of this try';
+  const P1 = 'src/c.ts:4 drops a column', GAP = 'AC1: "the export lists every order" — src/a.mjs:4 skips refunds';
+  const verdict = (login, counts, lines, at) => ({ id: `R-${login}-${at}`, author: { login }, state: 'COMMENTED', submittedAt: `2026-12-27T0${at}:00:00Z`, commit: { oid: AT },
+    body: `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${AT} ${['p0', 'p1', 'p2', 'deferred', 'gaps', 'unrefuted', 'partial'].map((k) => `${k}=${counts[k] ?? 0}`).join(' ')} vendor=codex round=1 -->\n${lines.join('\n')}` });
+  const mixed = (login, at = 2) => verdict(login, { p1: 1, p2: 1, deferred: 1, gaps: 1 }, ['### P1', `- ${P1}`, '### P2', '- src/a.ts:4 names the wrong row', 'Deferred: the retry cap is left for a later change', '### Requirement gaps', `- ${GAP}`], at);
+  const why = `review not clean after 2 fix tries (2 review): 1 P1 — P1: ${P1}`, threadsWhy = 'review feedback still open after 2 fix tries: 1 unresolved thread — src/a.ts:1 "P1 one"';
+  const clean = verdict('me', {}, [], 1);
+  // key: [PR, the check red on it, its stuck reason, its reviews on GitHub (null: they cannot be read)]
+  const on = { 'GQ7-1': [341, 'gate-v', why, [mixed('me')]], 'GQ7-2': [342, 'gate-a', why, [clean, mixed(BOT)]], 'GQ7-3': [343, 'gate-e', why, [clean, mixed(BOT)]],
+    'GQ7-4': [344, 'gate-v', threadsWhy, [mixed('me')]], 'GQ7-5': [345, 'gate-v', why, null], 'GQ7-6': [346, null, why, [mixed('me')]], 'GQ7-7': [347, 'gate-v', threadsWhy, null] };
+  const GATES = ['gate-v', 'gate-a', 'gate-e'];
+  put('gq7', { handle: 'me', port: 4212, beat: 1, supervised: true, tickets: Object.fromEntries(Object.entries(on).map(([k, [pr, red, stuck]]) => [k, { ...greenPr(pr, { fix_tries: spentTries, stuck: { pr, head: AT, at: minsAgo(30), why: stuck } }),
+    pr_status: { ...greenPr(pr).pr_status, head: AT, checks: [...passed, ...GATES.map((name) => ({ name, status: 'completed', conclusion: name === red ? 'failure' : 'success', runId: '9', ...(name === red ? { errors: ['The gate failed: see the log'] } : {}) }))] } }])) });
+  const cg = join(env.DESK_CONFIG_ROOT, 'repos', 'acme__gq7', 'config.md');
+  writeFileSync(cg, `${readFileSync(cg, 'utf8')}\n## 4. Toolchain\n\n| Field | Value |\n|---|---|\n| Required checks | ${GATES.map((x) => `\`${x}\``).join(', ')} |\n| State checks | \`gate-v: verdict\`, \`gate-a: approval\`, \`gate-e: external ${BOT}\` |\n`);
+  for (const [pr, , , reviews] of Object.values(on)) if (reviews) onGitHub(pr, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: AT, baseRefName: 'main', reviews, comments: [] });
+  const send = (key) => { const r = N.record({ word: 'gq7', ticket: key, action: 'fix', ...(on[key][2] === threadsWhy ? { reads: { ...STUB, ...(on[key][3] ? { pr: () => ({ v: { state: 'OPEN', headRefOid: AT, baseRefName: 'main', reviews: on[key][3], comments: [] }, err: '' }) } : { pr: () => ({ v: null, err: 'HTTP 502' }) }), threads: () => ({ threads: [{ id: 'TA', text: 'src/a.ts:1 "P1 one"' }], err: '' }) } } : {}) }), tk = queueOf('gq7').tickets[key]; return { ...r, tk, brief: tk.fix ? fixBrief(tk) : '' }; };
+  const whole = ({ ok, tk, brief }) => [ok, tk.fix?.kind, tk.fix?.person, ['drops a column', 'names the wrong row', 'the retry cap is left', 'skips refunds'].every((x) => brief.includes(x)), brief.includes(LEFT_OUT)];
+  for (const [key, gate, whose] of [['GQ7-1', 'verdict', "desk's own"], ['GQ7-2', 'approval', "another account's"], ['GQ7-3', 'external', "the outside reviewer's"]]) {
+    t(`DS-2076 AC7 fix beside a red ${gate} gate quotes ${whose} latest verdict in full, no P2 left out`, JSON.stringify(whole(send(key))), JSON.stringify([true, 'review', true, true, false]));
+  }
+  t('DS-2076 AC7 so does fix on its open threads', JSON.stringify(whole(send('GQ7-4'))), JSON.stringify([true, 'feedback', true, true, false]));
+  const unread = ['GQ7-5', 'GQ7-7'].map(send);
+  t('DS-2076 AC7 with that review unread nothing is sent, and it says so', JSON.stringify(unread.map((r) => [r.ok, r.tk.fix ?? null, r.tk.state, /its "gate-v" check is red, and the review it reads could not be read from GitHub.*nothing was sent and it stays on your list\.$/.test(r.line)])), JSON.stringify(Array(2).fill([false, null, 'done', true])));
+  const ungated = send('GQ7-6');
+  t('DS-2076 AC7 with no red review gate the try is as before', JSON.stringify([ungated.ok, ungated.tk.fix?.gate_verdicts ?? null, ungated.brief.includes(LEFT_OUT)]), JSON.stringify([true, null, true]));
+}
 t('DS-1521 AC1 findings read from a stuck reason keep a "; " inside their own text, and a body finding as the body\'s', fb['F-5']?.need.includes('(1) src/c.ts:3 "P1 one; and two"; (2) alice\'s review: P1: drops rows; the rest.'), true);
 const fbC = { threads: { threads: [{ id: 'TC', text: 'src/c.ts:3 "P1 one; and two"' }], err: '' } };
 ghCalls.length = 0;
@@ -1776,7 +1820,8 @@ t('an open PR offers no drop', N.record({ word: 'eta', ticket: 'E-2', action: 'd
 
 // ---- A parked or session ticket can be dropped: it leaves its batch and its clean worktree is removed,
 // refused naming the worktree and what it holds while that has work origin lacks. Recommended first
-// where the park says the ticket has no worker work.
+// where the park says the ticket has no worker work, or that merged PRs already delivered it.
+const { coveredPark } = await import('../desk/bin/covered.mjs');
 const benStep = 'This is a Ben-step, so there is no worker work: will you take it off the autopilot queue and free its clean worktree?';
 const dpRoot = join(T, 'repos', 'dropper'), dpWt = (k) => join(T, 'dropper-worktrees', k);
 put('dropper', { port: 5010, beat: 1, supervised: true, tickets: {
@@ -1784,6 +1829,8 @@ put('dropper', { port: 5010, beat: 1, supervised: true, tickets: {
   'P-2': { ...parked('A', 30, 'Which copy?'), worktree: dpWt('P-2'), branch: 'fix/P-2' },
   'P-3': parked('C', 20, 'lane C: build it in an interactive desk-ticket session; no worker work is left'),
   'P-4': parked('C', 10, 'lane C: the plan needs agreeing'),
+  'P-5': parked('A', 5, coveredPark({ ticket: 'P-5', existing_coverage: [{ path: 'src/a.spec.ts', target: 'criteria', covered: 1, total: 2 }],
+    delivered: { by: [{ ticket: 'P-0', pr: 7, files: ['src/a.ts'] }], untested: ['AC2', 'AC3'] } }, join(T, 'no-asks'))),
 } });
 const dpGit = (...a) => spawnSync('git', ['-C', dpRoot, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
 dpGit('commit', '-q', '--allow-empty', '-m', 'base'); dpGit('update-ref', 'refs/remotes/origin/main', 'HEAD');
@@ -1797,6 +1844,9 @@ t('DS-556 AC3 the resume it displaced keeps its reason as a note', dp['P-1']?.ac
 t('DS-556 any other park offers drop before not-now, unrecommended', dpActs('P-2'), 'resume*,drop,not-now');
 t('DS-556 AC3 a session park saying it has no worker work recommends drop first', `${dp['P-3']?.kind} ${dpActs('P-3')}`, 'session drop*,open,done,not-now');
 t('DS-556 any other session park offers drop too', dpActs('P-4'), 'open*,done,drop,not-now');
+t('DS-2116 AC1 AC2 a park saying merged PRs delivered the ticket recommends drop first, and names the untested criteria',
+  `${dpActs('P-5')} ${dp['P-5']?.actions[0][1].split(',')[0]} | ${dp['P-5']?.need.split('. Build it anyway')[0]}`,
+  'drop*,resume,not-now merged PRs already delivered it | already delivered by P-0 #7: src/a.ts. Test gap: no test covers `AC2`; `AC3`. Desk recommends drop, and only you choose it');
 const drop1 = N.record({ word: 'dropper', ticket: 'P-1', action: 'drop' });
 t('DS-556 AC1 drop takes it out of its batch and removes its clean worktree and branch',
   `${drop1.ok} ${'P-1' in queueOf('dropper').tickets} ${existsSync(dpWt('P-1'))} ${dpGit('branch', '--list', 'fix/P-1').stdout.trim()}|`, 'true false false |');

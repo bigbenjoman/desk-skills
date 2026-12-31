@@ -365,8 +365,13 @@ review alone, no try is sent: the PR is stuck saying whose review is missing. A 
 review that recommends acceptance is stuck too, naming that account, as an acceptance on the PR is
 recorded on desk's own review alone. On any red review gate, however its line words it, the latest
 verdict at the head from the accounts it reads (any account where neither its line nor §4 Gate
-reviewers names one) decides: a clean one from another account starts no try, and a deferral alone,
-desk's own included, gets a try that quotes it. On the epic or promotion PR, which no fix worker takes, the driver
+reviewers names one) decides: a clean one from another account starts no try, and a finding, a deferral
+alone or a gap, in desk's own or another's, gets a try, on a draft as on a ready PR (`draftVerdictCall`).
+With several such gates red, an open verdict on any one starts it while another waits on its reviewer or
+the person, and its brief quotes every open verdict they read, P2s included. So does the extra try the
+person sends with `fix`, which is refused while that review cannot be read from GitHub. Gaps alone,
+without §3 `autopilot-judgement`, are the person's whoever posted them. A red check beside the gate that
+only a person clears does not hold the try back: they are told of it, and the worker leaves it red. On the epic or promotion PR, which no fix worker takes, the driver
 records `review gate: at <sha> …` in the check's own words. A line desk does not
 recognise leaves the check the kind §4 gives it. A `merge_blocked` note naming a commit that is not
 the PR's head is left out by desk-q and needs-you until the driver looks again.
@@ -501,7 +506,8 @@ forever) and **no preview build starts without its team's preview-build lease** 
   ticket's draft PR (`undraft.mjs`, whoever runs the pass, the supervisor included), with its checks
   green too (a red §4 State check other than `desk-review verdict` does not hold it: its reviewer
   reads only ready PRs, and the driver holds the ready PR until it is green), then runs `gh pr ready` and writes that `batch-notes.md` line itself. One whose checks
-  are still running, or whose mergeability GitHub has not worked out yet, waits for a later pass. A wedged
+  are still running, or not yet listed at a new head by a workflow that skips drafts (for up to 30
+  minutes, read live), or whose mergeability GitHub has not worked out yet, waits for a later pass. A wedged
   merge ref leaves a PR with no mergeability answer for good, so a draft or ready PR with none for 30 minutes
   (`DESK_UNKNOWN_SECS`) has its branch updated once with `gh pr update-branch` where §3
   `pr-update-branch` is `yes`, and with still no answer 30 minutes after that, or with no update

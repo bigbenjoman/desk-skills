@@ -333,6 +333,12 @@ import {
 } from './codex-publish.mjs';
 import { readWorkers } from './codex-worker.mjs';
 import {
+  competing,
+  heldBy,
+  readError,
+  ticketPrs,
+} from './competing-pr.mjs';
+import {
   ALIAS,
   gateReviewersHandle,
   onUnlessOff,
@@ -495,6 +501,7 @@ import * as GR from './gate-reviewer.mjs';
 import {
   FAILED,
   PR_FILES_JQ,
+  draftSkips,
   evaluateGate,
   failureLines,
   failureNotes,
@@ -513,6 +520,7 @@ import {
   requiredPasses,
   routinePerm,
   runnerFault,
+  runsOnReady,
   staleTriggers,
   stateFailing,
   untriggeredChecks,
@@ -531,6 +539,7 @@ import { gitText } from './git-answers.mjs';
 import { goStartGate } from './go-usage.mjs';
 import {
   HANDOFF_STAGES,
+  HANDOFF_UNUSED,
   answersSince,
   handoffPath,
   handoffTarget,
@@ -540,6 +549,7 @@ import {
   resumedStage,
   roundStage,
   setAsideRound,
+  usedHandoff,
   workerHeadRecord,
 } from './handoff.mjs';
 import {
@@ -768,6 +778,10 @@ import {
   decideDeadlines,
   mergeRecheck,
 } from './pass/deadlines.mjs';
+import {
+  verdictClean,
+  verdictLine,
+} from './pass/done-verdict.mjs';
 import { decideDoneWhen } from './pass/done-when.mjs';
 import {
   driverSaid,
@@ -1432,7 +1446,6 @@ import {
 import {
   REDRAFT_JQ,
   buildPark,
-  doneVerdictLine,
   latestReview,
   mergePark,
   personHold,
@@ -2033,7 +2046,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
 // declares some later.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   E, DEFAULT_BRANCH, GH_REPO, UNREADS,
-  ownedBrief, reviewRun, handoffStart, handoffPr, lastLine, freePort, memHeld, leaseToWorker, startModel, textModel, preflightStart, actedOn, fixStarted,
+  ownedBrief, reviewRun, handoffStart, handoffPr, competingFor, lastLine, freePort, memHeld, leaseToWorker, startModel, textModel, preflightStart, actedOn, fixStarted,
   recordUnlessTalk: (key, wt, record) => recordUnlessTalk(key, wt, record, holdForTalk), conversationHold, userHold, holdForTalk, claimCause,
   get RESUME() { return RESUME; },
   get bootMs() { return bootMs; },
@@ -2576,7 +2589,7 @@ function handoffStart(t) {
   const stage = t.handoff_stage == null ? '' : String(t.handoff_stage);
   if (!HANDOFF_STAGES[stage]) return { stage, refused: `handed off to "${stage}", which no session starts at, so no session was spawned. ${FROM_ZERO(t)}` };
   // The worktree may have gone while it waited for a slot.
-  return { stage, refused: handoffRefusal(t, stage) };
+  return { stage, refused: usedHandoff(t) ?? handoffRefusal(t, stage) };
 }
 function handoffRefusal(t, stage) {
   const missing = handoffTarget({ worktree: t.worktree, branch: t.branch, land: (on) => landAtHandoff(t, on, { land: (to) => landRebuild(t, to), set: (f) => q('set', t.key, ...f), say: (l) => report.advanced.push(l), at: PASS_AT }) });
@@ -2606,7 +2619,7 @@ function thenStage(t, { log, h, pr, stage, line, ended = 'its worker finished' }
   writeFileSync(path, `${JSON.stringify({ ticket: t.key, stage, criteria, lane, verification, review: [...review, verdict], evidence }, null, 2)}\n`);
   logDecisions(t, log, pr);
   const cost = /notional=\$([\d.]+)/.exec(h)?.[1];
-  q('set', t.key, `fix.finished=${PASS_AT}`, `fix.ended=${ended}; Stage ${stage} follows`, `result.pr=${pr}`, 'state=triaged', 'handoff=pending', `handoff_stage=${stage}`,
+  q('set', t.key, `fix.finished=${PASS_AT}`, `fix.ended=${ended}; Stage ${stage} follows`, `result.pr=${pr}`, 'state=triaged', 'handoff=pending', `handoff_stage=${stage}`, ...HANDOFF_UNUSED,
     ...(cost ? [`handoff_cost=${(Number(cost) + (Number(t.handoff_cost) || 0)).toFixed(2)}`] : []));
   // The try's AUTOPILOT_DONE would keep the Stage `stage` session from spawning: its round moves aside,
   // as a requeue does.
@@ -2623,6 +2636,10 @@ function handoffPr(t) {
   const own = ownPr(t);
   if (own != null) return own;
   try { return prListsNow().openConfirmed((l) => ownOpenNaming(l.prs, t.key, t.branch)); } catch { return null; }
+}
+// Every author's open PRs naming ticket `t`, listed live, as competing-pr.mjs sorts them: { theirs, own }, or { failed }.
+function competingFor(t) {
+  try { return competing(prListsNow().openNow().prs, { key: t.key, branch: t.branch, logins: conflictHandle, recorded: ticketPrs(t) }); } catch (e) { return { failed: readError(e) }; }
 }
 
 // PR #prNo's body, null where it could not be read, and `why`, the read's last line of output; `fresh` for one written back, `proven` for one asked every pass.
@@ -2738,15 +2755,9 @@ function onBranchPr(t, fields, decide) { return PRR.onBranchPr({ ...LIVE, run: (
 // §1 GitHub handle, with the §4 Review account desk posts verdicts from, whose desk-review verdicts
 // and reviews count as the user's own (E.verdictLogins), or null unread.
 const conflictHandle = E.verdictLogins();
-// What a finished ticket's done line says of its review, read from its PR at its head (doneVerdictLine).
-// `t`, the ticket, reads its verdict by the logins the pass's own reads count on that PR (verdictHandle).
-function prVerdict(pr, t = null) {
-  if (!conflictHandle) return 'review read from the PR: unread, no GitHub handle to read verdicts by (§1)';
-  try {
-    const view = JSON.parse(readOrThrow(`gh pr view ${pr}`, 'gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'headRefOid,reviews'], { fresh: true }));
-    return doneVerdictLine(view, verdictHandle(t, pr, conflictHandle, view?.reviews));
-  } catch (e) { return `review read from the PR: unread (${String(e?.message ?? e)})`; }
-}
+// The verdict on a finished ticket's PR at its head (pass/done-verdict.mjs), and what its done line says of it.
+const VERDICT_READ = { logins: conflictHandle, view: (pr) => JSON.parse(readOrThrow(`gh pr view ${pr}`, 'gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'headRefOid,reviews'], { fresh: true })) };
+function prVerdict(pr, t = null) { return verdictLine(VERDICT_READ, pr, t); }
 // The ticket a phase's `pr-verdict` step names, from the phase's own snapshot.
 const verdictTicket = (a, s) => (s?.t?.key === a.key ? s.t : s?.tickets?.[a.key]) ?? null;
 // PR #pr as a Stage 7 handoff reads it: { pr, state, head, verdict }, `verdict` the latest one the
@@ -2891,6 +2902,7 @@ const ADVANCE_HANDLERS = {
   // The branch, author and state of the PR a worker's DONE marker names, or null when GitHub cannot be read.
   'pr-owner': (a) => { try { return prOwner(a.pr); } catch { return null; } },
   'pr-verdict': (a, s) => prVerdict(a.pr, verdictTicket(a, s)),
+  'clean-at-head': (a, s) => verdictClean(VERDICT_READ, a.pr, s.t, E.configValue('clean-verdict')),
   'pr-conflict': (a, s) => {
     let unread = false, gone = null;
     const v = confirmedStatus(readPrStatus(a.pr, { finished: PRR.finishedAt(STATE, a.key), unread: (why) => { unread = true; UNREADS.note(a, why); }, gone: (why) => { gone = why; } }), s.t?.pr_status);
@@ -3411,6 +3423,12 @@ function pushParked(t, c) {
   if (rows.length) stop(`config §3 ${rows.map((k) => `${k} is "${E.permission(k)}"`).join(' and ')}`);
   if (c.branch !== t.branch) stop(`it names ${c.branch}, and the ticket's branch is ${t.branch ?? 'not recorded'}`);
   if (!t.worktree || !existsSync(t.worktree)) stop('it has no worktree to push from');
+  // Its first push, with no PR of its own yet: another author's may have opened since its worker looked.
+  if (!ticketPrs(t).length) {
+    const others = competingFor(t);
+    if (others.failed != null) throw new Error(`the open PRs naming ${t.key} could not be listed: ${others.failed}`);
+    if (others.theirs.length && !others.own.some((p) => p.head === t.branch)) stop(heldBy(others.theirs));
+  }
   const slot = previewSlot(t, c.branch);
   if (slot.wait) return { holds: false, note: `it ${slot.wait}` };
   const push = shOut('git', ['-C', t.worktree, 'push', ...(c.lease ? [`--force-with-lease=${c.branch}:${c.lease}`] : []), 'origin', c.branch]);
@@ -3935,7 +3953,7 @@ function finishPush(t) {
       return stray.length ? `its PR body has a closing keyword outside a line of its own, which GitHub would act on at merge (line ${stray.map((s) => `${s.line}: ${s.uses.join(', ')}`).join('; line ')})` : null;
     },
   });
-  if (r.unlisted != null) return false;
+  if (r.unlisted != null) { report.recovered.push(`${t.key}: its push waits, as its PRs could not be listed (${r.unlisted}): the next pass tries again`); return false; }
   if (r.why) return left(r.why);
   if (r.wait) {
     q('set', t.key, `park.clears_when=${JSON.stringify({ kind: 'push-ok', branch: t.branch })}`);
@@ -4177,6 +4195,9 @@ function pushDraft(t, { title, body, summary, refuse = () => null, fields = [], 
     }
     return { why: `PR #${open.out} already exists from ${t.branch}` };
   }
+  const others = competingFor(t);
+  if (others.failed != null) return { unlisted: `the open PRs naming ${t.key}: ${others.failed}` };
+  if (others.theirs.length) return { why: heldBy(others.theirs) };
   const push = slotPush(t, null, { noHooks, sha, guard });
   if (push.guarded || push.wait || push.why) return push;
   // A key with no ticket (a red-base repair, a slug) opens titled in the repo's conventional form and
@@ -7572,7 +7593,7 @@ async function startHere(t, verdict) {
       // A try sent in place of Stage 7 keeps the cost of the sessions before it (handedOff). A resume whose
       // lock park cleared (lock_resume) is the same run carried on, so it keeps every handoff counter: its
       // exit for the lock counts as no handoff.
-      ...(t.lock_resume ? ['lock_resume=null'] : ['handoff=null', 'handoff_stage=null', ...(t.fix?.replaces && !t.fix.finished ? [] : ['handoff_cost=null']), 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_head=null', 'handoff_stuck=null', 'handoff_pct=null', 'images_dir=null']),
+      ...(t.lock_resume ? ['lock_resume=null'] : ['handoff=null', 'handoff_stage=null', ...HANDOFF_UNUSED, ...(t.fix?.replaces && !t.fix.finished ? [] : ['handoff_cost=null']), 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_head=null', 'handoff_stuck=null', 'handoff_pct=null', 'images_dir=null']),
       // The round the upload queue's jobs belong to: the last round's job was dropped before setup
       // (claimForSpawn), and a result of it that ends after this is not recorded (pumpUploads). A
       // handoff's session is the same round.
@@ -8739,7 +8760,7 @@ const UNDRAFT_HANDLERS = {
   'apply-fix': (a) => applyFix(CTX, a.t, a.pr, a.head, a.fix, { status: [...drafts, ...undrafted].find((e) => e.t.key === a.key)?.s ?? null, undraft: a.undraft ?? null }),
   judge: judgeDispute,
   take: (a) => { const list = a.list === 'drafts' ? drafts : undrafted; list.splice(list.indexOf(a.entry), 1); },
-  'pr-view': (a) => (a.fresh ? UNREADS.next(a, (unread) => FACTS.liveReviews(a.pr, unread)) : FACTS.draft(a.pr, PR_TICK, (why) => UNREADS.note(a, why))),
+  'pr-view': (a) => (a.fresh ? UNREADS.next(a, (unread) => FACTS.liveReviews(a.pr, unread)) : FACTS.draft(a.pr, PR_TICK, (why) => UNREADS.note(a, why), { live: a.live === true })),
   'gate-hold': (a) => markGateHold(CTX, a.t, a.s, a.on),
   'pr-files': (a) => prFiles(a.pr, a.head),
   'conflict-files': (a) => conflictFiles(CTX, a.branch), 'base-at': (a) => baseAtOf(a.head),
@@ -8886,6 +8907,7 @@ runSteps({
     causeOf: (t, w) => whoseStep(t, 'step', w), gatedByReviewer, reviewerMismatch: HEALTH.reviewer?.kind === 'mismatch', outage: CTX.outageHeld, outageRerun: CTX.outageRerun,
     reads: {
       untriggered: untriggeredOf, runOf, fault: faultOf, runnerWait: (c) => checkRunnerWait(CTX, c), runsAfter: (head, job, check, workflow) => runsAfter(job, check, workflow, workflowsAt(head)),
+      draftSkips: (head, names) => draftSkips(names, workflowsAt(head)), onReady: (head, c) => runsOnReady(c, workflowsAt(head)),
       // A reopen already made at this base head is not waited on again: the check is the person's then.
       stale: (base, head, branch, baseHead) => {
         let x;
@@ -10298,7 +10320,7 @@ if (!DRY) {
     priority: Object.fromEntries(priorityKeys.map((k) => [k, priorityHeld[k]])),
     // `started`: the starts this pass counted against its slots; `repair`, a red base's repair among them above a full cap, in its own slot (eligibility.mjs repairSlotDue) or one a base worker gave back (ticketsFor).
     cap: PM.effectiveCap({ config: LIMITS.cap, machineCap: MACHINE_CAP, memRoom: memBudget(MEM_POOL).room, running: running.length, started: attempts, repair: (EXPEDITE_SLOT?.repair && EXPEDITE_TOOK) || REPAIR_GIVEN ? 1 : 0 }),
-    spawned: report.spawned.length,
+    spawned: report.spawned.length, ...PM.slotsFull({ queues: [{ slug: REPO_SLUG, q: qEnd }, ...otherRepos], slug: REPO_SLUG, cap: LIMITS.cap, number: concurrency, side: repoSideOf(REPO_SLUG), machineAll: machineAll == null ? null : machineAll + localSpawned(), machineCap: MACHINE_CAP, countOf: (o) => runningIn(o.q, o.unstarted, { claim: false }), here: runningHere, waits: [...slotFull, ...(cloudHeld ? [] : cloudFull)] }),
     // The merges this pass first found, read as the pass record's progress is below.
     merged: Math.max(merges.length, Array.isArray(prevPass.merged_tickets) ? mergedEnd.filter((k) => !prevPass.merged_tickets.includes(k)).length : 0),
     ...PASS_CLOCK.fields(), starts: LANE.times, // duration_ms, the phases it went on, the slow subprocesses (pass-metrics.mjs passClock) and how long each local start took

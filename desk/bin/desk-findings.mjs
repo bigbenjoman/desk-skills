@@ -472,7 +472,7 @@ function filerFor(posts, { gh, jira }) {
 // usage limit, an admit that could not start) is recorded `retry: true`, and a later step admits it again
 // (findings-log.mjs retryDue); any other refusal is the person's to settle, so `ask(text, key)` (asks.mjs addAsk's form)
 // puts it on needs-you naming the ticket, unless intake asked its own question for it (already covered).
-export const coveredRefusal = (why) => /\balready covered by\b/.test(String(why ?? ''));
+export const coveredRefusal = (why) => /\balready (?:covered|delivered) by\b/.test(String(why ?? ''));
 export const refusedAskText = (key, why) => `${key}, a desk finding filed in Jira, was not admitted: ${why}. Settle that, then /desk-admit ${key} admits it.`;
 export function admitFiled(dir, { run, repo = null, keys, admit, now = () => new Date(), ask = null }) {
   const lines = [];

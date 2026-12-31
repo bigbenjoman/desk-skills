@@ -70,8 +70,8 @@
 //   tries-usd {key}                     -> the dollars the ticket's fix tries have cost, or null unrecorded
 //   repeat-log {entry}                  a repeated fix try's line in fix-repeat.jsonl (repeatReport)
 import { prStatusOf } from '../batch-state.mjs';
-import { prInConflict, resumeConflict, conflictReadsMissing, conflictTries, conflictNowAt, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, unreadableCall, unfetchedCall, withUnread, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalTry, reviewerFeedback, quoteVerdicts, workableWords, lateFix, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS, REPEAT_LABEL, quoteLines } from '../fix-tries.mjs';
-import { countedGate, countedReview, countedStuck, otherAccount, outsideGaps, reviewerVerdicts, staleGate } from '../counted-gate.mjs';
+import { prInConflict, resumeConflict, conflictReadsMissing, conflictTries, conflictNowAt, baseHeldAt, besideReview, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, unreadableCall, unfetchedCall, withUnread, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, QUOTES_VERDICT, externalTry, reviewerFeedback, quoteVerdicts, workableWords, lateFix, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS, REPEAT_LABEL, quoteLines } from '../fix-tries.mjs';
+import { countedGate, countedReview, countedStuck, openVerdicts, otherAccount, outsideGaps, placesOn, reviewerVerdicts, staleGate } from '../counted-gate.mjs';
 import { reviewerGated, set, say, waitOn, stepOn, judgeDisputes, verdictHandle } from './shared.mjs';
 import { sweepRedo, sweepMarker, SWEEP_REDO } from './settle.mjs';
 import { OUTAGE_MS, outageWait } from './deadlines.mjs';
@@ -464,6 +464,13 @@ function* fixTry(t, p, s) {
     }
   }
   c ??= fixCall(t, p, ctx);
+  // A red check beside the review gates that only a person clears holds back no try for a verdict they read.
+  const beside = besideReview(t, p, ctx);
+  if (beside && ((c?.call === 'stuck' && c.act === 'checks') || c?.call === 'held')) {
+    const fb = yield { type: 'feedback', key: t.key, pr: n };
+    const open = fb && fb.head === p.head ? yield* openVerdictCall(t, p, s, fb, reads, settled) : null;
+    if (open?.call?.call === 'requeue') c = open.call;
+  }
   // A wait on the driver's rerun of a failed runner setup (c.setup) gives way to review feedback, which the
   // driver reruns nothing beside.
   if (!c || c.setup) c = (yield* feedbackCall(t, p, s, ctx.waived, reads, settled)) ?? c;
@@ -472,16 +479,18 @@ function* fixTry(t, p, s) {
   // reviewer has posted there since is still worked.
   if (c.call === 'stuck' && c.act === 'review') {
     const fb = yield { type: 'feedback', key: t.key, pr: n };
-    const theirs = fb && fb.head === p.head ? yield* gateVerdictCall(t, p, s, fb, reads) : null;
+    const theirs = fb && fb.head === p.head ? yield* openVerdictCall(t, p, s, fb, reads, settled) : null;
     c = theirs?.call ?? theirs?.passed ?? c;
+    if (c.call === 'stuck' && theirs?.wait) yield externalWait(t, p, theirs.wait);
   }
   // A review at the head the live read finds goes the review's own way in this pass, off that read.
-  c = yield* liveReviewHold(t, p, c, s, reads, (fb) => feedbackCall(t, p, s, ctx.waived, reads, settled, fb));
+  c = yield* liveReviewHold(t, p, c, s, reads, (fb) => feedbackCall(t, p, s, ctx.waived, reads, settled, fb), settled);
+  c = withBeside(c, beside);
   // Waiting on an outside reviewer or a rerun leaves the person nothing to do, so an earlier stuck record goes.
   if (c.call === 'wait') {
     if ((c.external || c.answered || c.setup) && t.stuck && !s.dry) yield set(t.key, 'stuck=null');
     // A wait on an outside reviewer is the pass's to report, once it knows whether that reviewer is down.
-    if (c.external) yield { type: 'external-wait', key: t.key, pr: n, head: p.head, login: c.login, line: `fix tries: PR #${n} (${t.key}) is out of draft: ${c.why}` };
+    if (c.external) yield externalWait(t, p, c);
     else yield out(`fix tries: PR #${n} (${t.key}) is out of draft: ${c.why}`);
     return;
   }
@@ -504,6 +513,15 @@ function* fixTry(t, p, s) {
   if (stopNew && c.failedBuild) yield out(`fix tries: PR #${n} (${t.key}) is out of draft: ${c.failedBuild}`);
   const applied = yield { type: 'apply', key: t.key, pr: n, head: p.head, call: c };
   if (c.repeat && (c.call === 'stuck' ? stopNew : applied === 'requeued' || s.dry)) yield* repeatReport(t, p, c, s);
+}
+
+// The try `c` for a review, given what the checks beside the red review gates leave the person (`beside`,
+// fix-tries.mjs besideReview, or null): `left` on the call, which the pass tells them (applyFix), and the checks
+// its worker leaves red on the try (`not_mine`). Any other call is returned as it is.
+export function withBeside(c, beside) {
+  if (!beside || c?.call !== 'requeue' || !QUOTES_VERDICT.has(c.fix?.kind)) return c;
+  const { not_mine, ...left } = beside;
+  return { ...c, ...('base_red' in left ? { base_red: left.base_red } : {}), left, fix: { ...c.fix, not_mine } };
 }
 
 // A red-checks try that repeats the last one's failure (fix-tries.mjs repeatOf): said, with the dollars the
@@ -638,6 +656,7 @@ function* heldTry(t, p, s) {
     if (w) yield { type: 'gate-hold', key: t.key, on: false };
     return w;
   });
+  if (c?.call === 'requeue') c = withBeside(c, besideReview(t, p, s.outage ? { ...reads.ctx, outage: s.outage } : reads.ctx));
   if (c?.call === 'wait') yield out(`fix tries: PR #${p.pr} (${t.key}) is out of draft: ${c.why}`);
   else if (c) yield { type: 'apply', key: t.key, pr: p.pr, head: p.head, call: c };
 }
@@ -660,7 +679,7 @@ function* heldTry(t, p, s) {
 // (`held`, `owed`) still goes, and so does one feedbackCall sent ahead of what only a person settles in
 // that verdict (`c.ahead`).
 // -> c, a wait, gateVerdictCall's call, or what `findings` answers.
-function* liveReviewHold(t, p, c, s, reads, findings) {
+function* liveReviewHold(t, p, c, s, reads, findings, settled = []) {
   if (c?.call !== 'requeue' || c.fix?.kind !== 'rereview') return c;
   const fb = yield { type: 'feedback', key: t.key, pr: p.pr, fresh: true };
   if (!fb) return { call: 'wait', why: 'its reviews could not be read live before a review try; the next pass tries again' };
@@ -680,9 +699,12 @@ function* liveReviewHold(t, p, c, s, reads, findings) {
   // Never a review try from the live read's own route: the head has its verdict. A relist try, for a
   // verdict whose review desk cannot read in full, still goes.
   if (rf && (rf.fix?.kind !== 'rereview' || rf.fix.relist)) return rf;
-  const theirs = c.fix.relist || c.fix.held || c.fix.owed ? null : yield* gateVerdictCall(t, p, s, fb, reads);
+  const theirs = c.fix.relist || c.fix.held || c.fix.owed ? null : yield* openVerdictCall(t, p, s, fb, reads, settled);
   const instead = theirs?.call ?? theirs?.passed;
-  if (instead && (instead.call === 'requeue' || !c.ahead)) return instead;
+  if (instead && (instead.call === 'requeue' || !c.ahead)) {
+    if (instead.call === 'stuck' && theirs.wait) yield externalWait(t, p, theirs.wait);
+    return instead;
+  }
   if (!posted) return c;
   return { call: 'wait', why: `a review verdict is posted at its head ${String(p.head).slice(0, 12)}, read live, so no review try goes out: that head is recorded as reviewed, and a check still red on it at the next pass goes to needs-you` };
 }
@@ -723,21 +745,21 @@ const unfetched = (r, reads) => unfetchedCall({ ...r, comments: () => reads.comm
 // The reviews of PR `p` and whose verdicts count, as counted-gate.mjs reads them.
 function reviewsOf(t, p, s, fb) {
   const reviews = fb.payload?.data?.repository?.pullRequest?.reviews?.nodes ?? [];
-  return { head: p.head, reviews, handle: verdictHandle(t, p.pr, s.handle, reviews), reviewers: s.gateReviewers ?? null };
+  return { head: p.head, reviews, handle: verdictHandle(t, p.pr, s.handle, reviews), reviewers: s.gateReviewers ?? null, carried: fb.carried ?? null };
 }
 // What a red approval gate whose error line counts findings or gaps (counted-gate.mjs countedGate) sends: the
-// review it counts, whoever posted it, takes the route desk's own does. `call` is null where no review of
-// the head gives a call, and `left` what the person is told where no other route takes the PR either.
+// review it counts, whoever posted it (`review`), takes the route desk's own does. `call` is null where no review
+// of the head gives a call, and `left` what the person is told where no other route takes the PR either.
 function* countedCall(t, p, s, fb, reads) {
   const gate = countedGate(p, { ...s.gate, stateChecks: s.stateChecks });
-  if (!gate) return { call: null, left: null };
+  if (!gate) return { call: null, left: null, review: null };
   const of = reviewsOf(t, p, s, fb);
   const review = countedReview(gate.counts, of.reviews, of);
   const call = yield* gateReviewCall(t, p, s, fb, reads, of, { ...gate, counted: true }, review);
-  if (!review) return { call, left: countedStuck(gate, null) };
+  if (!review) return { call, left: countedStuck(gate, null), review };
   // A review quoted in a try already is the person's only once no other route has a try either.
-  if (call?.call === 'stuck' && call.feedback) return { call: null, left: call };
-  return { call, left: unfetched(review, reads) ?? countedStuck(gate, review) };
+  if (call?.call === 'stuck' && call.feedback) return { call: null, left: call, review };
+  return { call, left: unfetched(review, reads) ?? countedStuck(gate, review, gapsArePersons(s)), review };
 }
 // The call for `review` (null for none), which the red gate `gate` reads, whoever posted it: otherAccount's,
 // else the route desk's own review takes, else a try quoting its body, or null. `of`: reviewsOf's.
@@ -751,38 +773,45 @@ function* gateReviewCall(t, p, s, fb, reads, of, gate, review) {
   const call = fix ?? (said?.call === 'requeue' ? said : left ?? said);
   return quoteVerdicts(outside ? outsideGaps(call, gate, review) : call, [{ name: gate.name, review, own: !outside }], reads.accepted, placesOn(s));
 }
-// Whether a verdict quoted beside a try (quoteVerdicts), or as one (bodyFix, externalTry), goes with its gaps'
-// places: only under §3 autopilot-judgement are those gaps the worker's to close.
-// -> { workerMay }, the §3 grants that say which of them still are not, or null.
-const placesOn = (s) => (s.gapPlaces && s.judgement === 'yes' ? { workerMay: s.workerMay } : null);
 // Whether a review's verdict leaves more than requirement gaps: a finding or a deferral.
 const leavesWork = ({ verdict: v }) => ['p0', 'p1', 'p2', 'deferred'].some((k) => Number(v?.[k]) > 0);
 // The try for what `review` leaves that reviewFix read nothing to send for (a deferral, or a finding or gap in
 // a form desk cannot parse): its body quoted whole, on any red review gate and whoever posted it. null where
 // the body has no words for a worker, which stays the person's; where its inline comments were not given; and
-// for gaps alone without §3 autopilot-judgement, in desk's own review or that a gate counts, which are the
-// person's too.
+// for gaps alone where they are the person's (gapsArePersons).
 function bodyFix(t, p, s, reads, gate, review, own) {
-  const theirs = (own || gate.counted) && s.judgement !== 'yes';
-  if (!workableWords(review.body) || unfetched(review, reads) || (theirs && !leavesWork(review))) return null;
-  return reviewerFeedback(t, { pr: p.pr, head: p.head, check: gate.name, review, own, places: placesOn(s) });
+  const personGaps = gapsArePersons(s);
+  if (!workableWords(review.body) || unfetched(review, reads) || (personGaps && !leavesWork(review))) return null;
+  return reviewerFeedback(t, { pr: p.pr, head: p.head, check: gate.name, review, own, places: placesOn(s), personGaps });
 }
-// What the verdict a red review gate reads at the head gives it (counted-gate.mjs reviewerVerdicts), read off
-// `fb`: { call, passed, review }, `call` a fix try for what `review`, that verdict, leaves open, quoting it,
-// or the person's step for that, and `passed` the stuck call where every such gate's verdict is another
-// account's and clean, each else null. A verdict with nothing for a worker to read is the person's; on a gate
-// that counts it, countedCall puts it to them.
-function* gateVerdictCall(t, p, s, fb, reads) {
+// Without §3 autopilot-judgement every requirement gap is the person's, on any review gate and whoever posted
+// the verdict.
+const gapsArePersons = (s) => s.judgement !== 'yes';
+// What the verdicts the red review gates read at the head give them (counted-gate.mjs reviewerVerdicts), read
+// off `fb`: { call, passed, reviews }. `reviews`: every one that leaves something open. `call`: a fix try for
+// the first of them a worker can take, quoting them all, else the person's step for the first that has one.
+// `passed`: the stuck call where every such gate's verdict is another account's and clean. Each else null. A
+// verdict with nothing for a worker to read is the person's; on a gate that counts it, countedCall puts it to
+// them, but for gaps that are the person's. `skip`: the ids of reviews a caller asked about already, so
+// that no judge rules twice on one.
+function* gateVerdictCall(t, p, s, fb, reads, skip = []) {
   const of = reviewsOf(t, p, s, fb);
-  const { open, quote, passed } = reviewerVerdicts(p, { ...s.gate, stateChecks: s.stateChecks }, of);
-  if (!open) return { call: null, passed, review: null };
-  const call = (yield* gateReviewCall(t, p, s, fb, reads, of, open, open.review)) ?? unfetched(open.review, reads)
-    ?? (open.counted ? null : countedStuck(open, open.review));
-  return { call: quoteVerdicts(call, quote, reads.accepted, placesOn(s)), passed: null, review: open.review };
+  const { opens, passed } = reviewerVerdicts(p, { ...s.gate, stateChecks: s.stateChecks }, of);
+  const asked = new Set(skip);
+  let call = null;
+  for (const x of opens) {
+    if (asked.has(x.review.id)) continue;
+    asked.add(x.review.id);
+    const personGaps = gapsArePersons(s) && !leavesWork(x.review);
+    const c = (yield* gateReviewCall(t, p, s, fb, reads, of, x, x.review)) ?? unfetched(x.review, reads)
+      ?? (x.counted && !personGaps ? null : countedStuck(x, x.review, personGaps));
+    if (c?.call === 'requeue') { call = c; break; }
+    call ??= c;
+  }
+  return { call: quoteVerdicts(call, quotable(t, p, s, fb), reads.accepted, placesOn(s)), passed, reviews: opens.map((x) => x.review) };
 }
-// The red review gates of PR `p` whose verdict at the head leaves something open, for a try to quote
-// (reviewerVerdicts' `quote`).
-const quotable = (t, p, s, fb) => reviewerVerdicts(p, { ...s.gate, stateChecks: s.stateChecks }, reviewsOf(t, p, s, fb)).quote;
+// counted-gate.mjs openVerdicts of PR `p`, read off `fb`.
+export const quotable = (t, p, s, fb) => openVerdicts(p, { ...s.gate, stateChecks: s.stateChecks }, reviewsOf(t, p, s, fb), { clean: s.clean ?? null, external: (login) => externalReview(fb.payload, login) });
 
 // A ready PR's review, read as the merge driver reads it (review-threads.mjs): a desk-review at its
 // head that is not clean goes to a review fix (reviewFix), and, where §3 merge-feedback-first holds
@@ -799,26 +828,72 @@ function* feedbackCall(t, p, s, waived, reads, settled = [], live = null) {
   const gates = quotable(t, p, s, fb);
   return quoteVerdicts(yield* feedbackRoute(t, p, s, fb, gates, waived, reads, settled), gates, reads.accepted, placesOn(s));
 }
+// What externalTry answers for the red checks an outside reviewer's review clears, off `fb`: { ext, seen }. `ext`:
+// undefined with none, null while one is not read yet, or its call. `seen`: each such reviewer's reviews, by login.
+function externalRead(t, p, s, fb, reads, settled = []) {
+  const seen = new Map();
+  const external = (login) => { if (!seen.has(login)) seen.set(login, externalReview(fb.payload, login)); return seen.get(login); };
+  // mergedOnly: git is read only for a review carried forward with a reply after it (carriedAnswered).
+  const ext = externalTry(t, p, { ...s.gate, stateChecks: s.stateChecks, external, clean: s.clean ?? null, gapPlaces: placesOn(s), personGaps: gapsArePersons(s), resolvedNow: settled, mergedOnly: (from) => !!reads.moves().mergedOnly?.(from) });
+  return { ext, seen };
+}
+// externalRead's `ext`, each read of that reviewer reported (external-seen), so the pass can tell it has stopped
+// reviewing across the repo from one PR waiting on it (gate-reviewer.mjs).
+function* externalCall(t, p, s, fb, reads, settled = []) {
+  const { ext, seen } = externalRead(t, p, s, fb, reads, settled);
+  for (const [login, r] of seen) yield { type: 'external-seen', key: t.key, pr: p.pr, head: p.head, login, reviewedAtHead: !!r?.reviewed && r.head === p.head, last: r?.last ?? null };
+  return ext;
+}
+// gateVerdictCall's answer with an outside reviewer's red checks read too, for a caller off feedbackCall's route:
+// a try either has goes, quoting every open verdict. `wait`: the wait on an outside reviewer that stands beside
+// the answer, which never replaces the caller's own call.
+function* openVerdictCall(t, p, s, fb, reads, settled = []) {
+  const ext = yield* externalCall(t, p, s, fb, reads, settled);
+  if (ext?.call === 'requeue') return { call: quoteVerdicts(ext, quotable(t, p, s, fb), reads.accepted, placesOn(s)), passed: null, wait: null };
+  return { ...(yield* gateVerdictCall(t, p, s, fb, reads)), wait: ext?.call === 'wait' ? ext : null };
+}
+// The same for a draft (pass/undraft.mjs), off `fb`, its reviews: the try for the verdicts its red review gates
+// read, quoting them all and worded for a draft, else what they leave the person, or null. It waits on no outside
+// reviewer, who may review no draft. `skip`: gateVerdictCall's.
+export function* draftVerdictCall(t, p, s, fb, reads, skip = []) {
+  const { ext } = externalRead(t, p, s, fb, reads);
+  const c = ext?.call === 'requeue' ? quoteVerdicts(ext, quotable(t, p, s, fb), reads.accepted, placesOn(s))
+    : (yield* gateVerdictCall(t, p, s, fb, reads, skip)).call ?? (ext?.call === 'stuck' ? ext : null);
+  if (c?.call !== 'requeue') return c;
+  const { ready: _, ...fix } = c.fix;
+  return { ...c, fix: fix.kind === 'feedback' ? { ...fix, draft: true } : fix };
+}
+// The report of `c`, PR `p`'s wait on an outside reviewer (externalTry).
+const externalWait = (t, p, c) => ({ type: 'external-wait', key: t.key, pr: p.pr, head: p.head, login: c.login, line: `fix tries: PR #${p.pr} (${t.key}) is out of draft: ${c.why}` });
 // The route feedbackCall picks off `fb`. `gates`: quotable's.
 function* feedbackRoute(t, p, s, fb, gates, waived, reads, settled) {
   const n = p.pr;
   // A red check reading an outside reviewer's review goes ahead of desk's own review and feedback
   // routes: it waits for that reviewer at the head, then sends their findings (externalTry).
-  // Each read of that reviewer is reported (external-seen), so the pass can tell it has stopped reviewing
-  // across the repo from one PR waiting on it (gate-reviewer.mjs).
-  const seen = [];
-  const external = (login) => { const r = externalReview(fb.payload, login); seen.push({ login, r }); return r; };
-  // mergedOnly: git is read only for a review carried forward with a reply after it (carriedAnswered).
-  const ext = externalTry(t, p, { ...s.gate, stateChecks: s.stateChecks, external, clean: s.clean ?? null, gapPlaces: placesOn(s), resolvedNow: settled, mergedOnly: (from) => !!reads.moves().mergedOnly?.(from) });
-  for (const { login, r } of seen) yield { type: 'external-seen', key: t.key, pr: n, head: p.head, login, reviewedAtHead: !!r?.reviewed && r.head === p.head, last: r?.last ?? null };
-  if (ext !== undefined) return ext;
+  const external = (login) => externalReview(fb.payload, login);
+  const ext = yield* externalCall(t, p, s, fb, reads, settled);
+  if (ext === null || ext?.call === 'requeue') return ext;
+  // A gate that waits on its reviewer, or is the person's, holds back no try for the verdict another red gate
+  // reads. `or` gives that try in place of `c`, where there is one. `asked`: the reviews `c` was made from.
+  const or = function* (c, asked = []) {
+    if (c.call !== 'stuck') return c;
+    const other = (yield* gateVerdictCall(t, p, s, fb, reads, asked)).call;
+    return other?.call === 'requeue' ? other : c;
+  };
+  if (ext?.call === 'wait') {
+    const other = (yield* gateVerdictCall(t, p, s, fb, reads)).call;
+    // What the other verdict leaves the person is said now, and the wait reported beside it.
+    if (other?.call === 'stuck') yield externalWait(t, p, ext);
+    return other ?? ext;
+  }
+  if (ext) return yield* or(ext);
   // Ahead of a late post's fix try, which takes P0s and P1s alone: one worker gets all the gate counts.
   const counted = yield* countedCall(t, p, s, fb, reads);
-  if (counted.call) return counted.call;
+  if (counted.call) return yield* or(counted.call, counted.review ? [counted.review.id] : []);
   if (fb.review) {
     // Its P2s go too where a red review gate reads it.
     const rf = yield* findingsFix(t, p, s, fb, reads, false, gates.some((x) => x.own));
-    if (rf) return rf;
+    if (rf) return yield* or(rf, [fb.review.id]);
   }
   // Ahead of a late post's try too, and of the open threads': each would quote only part of that verdict.
   // What only a person settles in it (`held`) waits for those routes, which a worker can still take.
@@ -828,7 +903,7 @@ function* feedbackRoute(t, p, s, fb, gates, waived, reads, settled) {
   // A P0 or P1 another reviewer posted after desk's clean verdict at the head (fb.late) goes to a fix try
   // with each finding quoted, which holds the merge until it is done and its new head reviewed. Not the
   // held verdict's own: that call is already made, its tries spent or its comments unread.
-  const late = lateFix(t, { pr: n, head: p.head, posts: held ? (fb.late ?? []).filter((x) => x.id !== theirs.review.id) : fb.late });
+  const late = lateFix(t, { pr: n, head: p.head, posts: held ? (fb.late ?? []).filter((x) => !theirs.reviews.some((r) => r.id === x.id)) : fb.late });
   if (late) return late;
   const moves = reads.moves();
   const { carry, scope, baseMerge } = moves;

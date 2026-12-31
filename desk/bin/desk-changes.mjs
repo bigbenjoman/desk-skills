@@ -46,11 +46,12 @@ const WORKER_BIN = Object.freeze(new Set([
   'spawn-worker.sh', 'setup-worktree.sh', 'copy-env.sh', 'env-secrets.mjs', 'env-rewrite.mjs', 'lfs.mjs', 'ticket-needs.mjs', 'with-lock.sh', 'briefing.mjs', 'memory-digest.mjs',
   'lever-pin.mjs', 'model-list.mjs', 'preflight-fingerprint.mjs',
   'worker-agents.mjs', 'worker-settings.mjs', 'worker-tools.mjs', 'desk-env.mjs', 'desk-env-cli.mjs', 'desk-env.sh', 'config-schema.mjs', 'behaviours.mjs',
-  'desk-gh.mjs', 'desk-design.mjs', 'stitch-boards.mjs', 'handoff.mjs', 'desk-wait.mjs', 'clears-when.mjs',
+  'desk-gh.mjs', 'desk-design.mjs', 'stitch-boards.mjs', 'handoff.mjs', 'competing-pr.mjs', 'desk-wait.mjs', 'clears-when.mjs',
   'closing-keywords.mjs', 'push-retry.mjs', 'review-post.mjs', 'preview-db.mjs', 'desk-codex.mjs', 'codex-exec.mjs',
   'evidence.mjs', 'decisions.mjs', 'not-now.mjs', 'needs-you.mjs', 'desk-lines.mjs', 'test-scope.mjs', 'lint-scope.mjs', 'row-filter.mjs', 'harvest.mjs',
 ]));
 const TEST_PATH = /(^|\/)(tests?|__tests__|fixtures)\/|(^|\/)test_[^/]*$|\.(test|spec)\.[cm]?[jt]sx?$/;
+export const isTestPath = (path) => TEST_PATH.test(path);
 
 // Whether a repo path changes how a worker behaves: under skills/, agents/ or hooks/, or one of
 // WORKER_BIN, and never a test.

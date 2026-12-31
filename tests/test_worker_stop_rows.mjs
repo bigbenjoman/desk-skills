@@ -10,6 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { carryWriter, exitedItself, groupLeft, lastWriterHeld, recordExit, stopsFile, writerHeld, writeStopRow, writtenSince } from '../desk/bin/worker-stop.mjs';
+import { STOPPED_SHORT } from '../desk/bin/pass/shared.mjs';
 import { baseStopRowOf, logMarkersOf, recordBaseStop, recordSessionStop, stopRowOf } from '../desk/bin/stop-row.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -49,6 +50,18 @@ t('a reboot stop is a handoff to the resumed session',
   j(['handoff', false, 'AUTOPILOT_REBOOT', false, 'resume-reboot', 'desk', null]));
 t('a PARK a later DONE supersedes reads as done (logMarkers leaves park unset)',
   row({ actions: act('done'), markers: { done: 'pr=3' }, after: { state: 'done' } }).class, 'done');
+{
+  // A DONE the pass did not take as the ticket's finish: its row never reads done beside a stage to start.
+  const short = act('worker-head', 'decisions', { type: 'park', question: `${STOPPED_SHORT} its worker finished at Stage 4/9` }, 'set', 'send-back');
+  const back = row({ actions: short, markers: { done: 'pr=3240' }, after: { state: 'triaged', handoff: 'pending', handoff_stage: 4, early_done: 4 } });
+  t('DS-2123 a DONE sent back for stopping short is failed, not done, its stage an explicit retry', j([shape(back), back.retry]), j([j(['failed', false, 'AUTOPILOT_DONE', false, 'start-stage-4', 'desk', null]), 'stopped_short']));
+  const fresh = row({ actions: short, markers: { done: 'pr=3240' }, after: { state: 'triaged', early_done: 4 } });
+  t('DS-2123 so is one with no handoff to go back to', j([fresh.class, fresh.host_action, fresh.retry]), j(['failed', 'requeue', 'stopped_short']));
+  const parked = row({ actions: short.slice(0, -1), markers: { done: 'pr=3240' }, after: { state: 'parked', park: {} } });
+  t('DS-2123 one parked for stopping short twice is failed too, with no retry', j([parked.class, parked.host_action, parked.retry ?? null]), j(['failed', 'park', null]));
+  const then = row({ actions: act('worker-head', 'then-stage'), markers: { done: 'pr=5' }, after: { state: 'triaged', handoff: 'pending', handoff_stage: '5' } });
+  t('DS-2123 a review try whose DONE a further stage follows is a handoff to it', j([then.class, then.marker, then.host_action, then.retry ?? null]), j(['handoff', 'AUTOPILOT_DONE', 'start-stage-5', null]));
+}
 
 // AC2: no end marker, so the class is inferred, from the handoff briefing first.
 t('AC2 no marker, its handoff briefing written this session: inferred handoff',

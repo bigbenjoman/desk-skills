@@ -1,6 +1,6 @@
 // suite: bench-build (a task set frozen from merged PRs, kept only where the hidden tests fail at base and pass at merge)
 // layer: L2
-// budget: 60 DS-1418 (48 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
+// budget: 100 DS-2084 (83 CPU s locally with eight builds up to a target, x 1.2)
 import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, rmSync, realpathSync, statSync } from 'node:fs';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
@@ -84,11 +84,11 @@ const a = process.argv.slice(2);
 fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ kind: '${kind}', args: a, cwd: process.cwd() }) + '\\n');
 const f = ${pick};
 if (fs.existsSync(f.replace(/\\.json$/, '.kill'))) process.kill(process.ppid, 'SIGKILL');
-if (!fs.existsSync(f)) { process.stderr.write('not found'); process.exit(1); }
+if (!fs.existsSync(f)) { process.stderr.write(fs.existsSync(f.replace(/\\.json$/, '.404')) ? 'HTTP 404 from GET ' + a[1] + '\\nIssue does not exist' : 'not found'); process.exit(1); }
 process.stdout.write(fs.readFileSync(f, 'utf8'));
 `;
 writeFileSync(join(bin, 'gh'), stubScript('gh', `require('path').join('${stub}', 'gh', a[2] + '.json')`));
-writeFileSync(join(bin, 'desk-jira'), stubScript('jira', `require('path').join('${stub}', 'jira', /issue\\/([A-Z]+-\\d+)/.exec(a[1])[1] + '.json')`));
+writeFileSync(join(bin, 'desk-jira'), stubScript('jira', `require('path').join('${stub}', 'jira', (/issue\\/([A-Z]+-\\d+)/.exec(a[1])?.[1] ?? 'myself') + '.json')`));
 chmodSync(join(bin, 'gh'), 0o755);
 chmodSync(join(bin, 'desk-jira'), 0o755);
 
@@ -238,6 +238,41 @@ const rebasedSet = join(dir, 'rebased', 'tasks.json');
 r = run(['--set', rebasedSet, '--pr', 'acme/widgets#8']);
 const rebased = JSON.parse(readFileSync(rebasedSet, 'utf8'));
 t('a rebase-merged PR starts before its first commit, not at the merge\'s parent', rebased.tasks[0]?.base, c4);
+
+// What a frozen task's prompt will say, and a set built up to a number of tasks.
+t('AC5 a frozen task records the test command a run may use', JSON.stringify(task.test_commands), '[{"dir":".","cmd":"sh run-tests.sh"}]');
+t('AC4 a PR whose checks cannot be read records why it lists no texts, naming the file', /changed in \S*\.sh could be read for the texts/.test(task.compared.why), true);
+t('a target needs a repo', /--target and --repo go together/.test(throws(() => parseArgs(['--set', 'x', '--target', '2']))), true);
+const listed = (...ns) => writeFileSync(join(stub, 'gh', '--repo.json'), JSON.stringify(ns.map((number) => ({ number }))));
+const targetSet = join(dir, 'target', 'tasks.json');
+const target = (n) => run(['--set', targetSet, '--target', String(n), '--repo', 'acme/widgets']);
+const viewed = () => calls().filter((c) => c.kind === 'gh' && c.args[1] === 'view').map((c) => c.args[2]).join();
+listed(8, 4, 3, 1, 2);
+r = target(1);
+t('AC6 PRs are added newest first, only until enough tasks pass', `${r.status} ${viewed()} ${/^1 task\(s\) pass their own hidden tests, of the 1 asked for$/m.test(r.stdout)}`, '0 8 true');
+r = target(2);
+t('AC6 the next build goes on past the PRs it holds, dropping those that do not pass', `${r.status} ${viewed()} ${JSON.parse(readFileSync(targetSet, 'utf8')).tasks.map((x) => x.pr).join()}`, '0 4,3,1 8,1');
+r = target(3);
+t('AC6 with no PR left it says so', `${r.status} ${viewed()} ${/^Ran out of merged PRs: 2 task\(s\) pass their own hidden tests, of the 3 asked for$/m.test(r.stdout)}`, '1 2 true');
+writeFileSync(join(dir, 'target', 'acme__widgets-8', 'hidden', 'tests', 'test_rebased.sh'), 'exit 1\n');
+r = target(2);
+t('AC6 a task in the set whose merged fix fails now is not counted', `${r.status} ${/^not counted acme__widgets-8: its merged fix fails its own hidden tests/m.test(r.stdout)} ${/^Ran out of merged PRs: 1 task/m.test(r.stdout)}`, '1 true true');
+listed(90, 91, 92, 93, 94, 95);
+r = target(2);
+t('AC6 PRs that cannot be read end the build and are not recorded as dropped', `${r.status} ${viewed()} ${/5 PRs in a row could not be read/.test(r.stderr)} ${JSON.parse(readFileSync(targetSet, 'utf8')).dropped.some((d) => d.pr >= 90)}`, '2 90,91,92,93,94 true false');
+listed(90, 91, 8, 92, 93, 4, 94, 95);
+r = target(2);
+t('AC6 errors with a settled PR between them are not in a row, so the build reaches the end of the list', `${r.status} ${viewed()}`, '1 90,91,92,93,94,95');
+// PR 96's ticket is gone from Jira: a 404. With a token Jira does not accept, every ticket reads so.
+pr(96, c0, c1, ['src.txt', 'tests/test_fix.sh']);
+writeFileSync(join(stub, 'jira', 'DS-96.404'), '');
+listed(96);
+const droppedHere = () => JSON.parse(readFileSync(targetSet, 'utf8')).dropped.some((d) => d.pr === 96);
+target(2);
+const untrusted = droppedHere();
+writeFileSync(join(stub, 'jira', 'myself.json'), '{}');
+target(2);
+t('AC6 a ticket Jira does not have drops its PR for good, unless Jira takes no request of ours', `${untrusted} ${droppedHere()}`, 'false true');
 
 // A PR outside any desk config, or not merged, is dropped with the reason.
 r = run(['--set', join(dir, 'other.json'), '--pr', 'acme/other#1']);
