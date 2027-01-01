@@ -29,7 +29,7 @@ export function costText(e, fx) {
   return `${poundText(gbp)}${mark}`;
 }
 export const timeText = (e) => (e?.time_s == null ? 'No time' : e.time_s >= 3600 ? `${(e.time_s / 3600).toFixed(1)} hours` : `${(e.time_s / 60).toFixed(1)} min`);
-export const scoreText = (e) => (e?.score == null ? 'No score' : String(Math.round(e.score)));
+export const scoreText = (e) => (e?.score == null ? 'No score' : e.score.toFixed(1));
 // The day alone, as scores are dated: a saved reading says no more of when it was taken.
 export const dayText = (iso, month = 'long') => new Date(iso).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month, year: 'numeric' });
 export const readText = (iso) => `${dayText(iso, 'short')}, ${new Date(iso).toLocaleTimeString('en-GB', { timeZone: 'UTC', hour: '2-digit', minute: '2-digit' })} UTC`;
@@ -54,6 +54,8 @@ export const covering = (m) => (m.routes ?? []).filter((r) => r.covered);
 // The routes its plan, a search and the filters go by: those that can be run where one can, so a model that can be
 // never names a plan it cannot be run on.
 const waysOf = (m) => { const all = m.routes ?? []; return m.runnable ? all.filter((r) => r.runnable) : all; };
+// Whether route `r` is a way to run its model at `effort`: any is where none was asked for.
+export const isAt = (r, effort) => effort == null || r.effort === effort;
 const plansOn = (m) => waysOf(m).filter((r) => r.covered);
 export const planNames = (m) => uniq(plansOn(m).flatMap((r) => r.plans.map((p) => PLAN[p.kind] ?? p.kind)));
 const isRetired = (m) => m.lifecycle === 'retired';
@@ -116,8 +118,21 @@ const IN_SCOPE = {
   fits: (m, l) => l?.memory_gb != null && l.verdict !== 'too_big', pass: (m, l) => l?.verdict === 'passes',
 };
 export const inScope = (items, scope, local) => items.filter((m) => IN_SCOPE[scope](m, local.get(m.id)));
-// The best of a choice, which is never one desk may not run or that is no longer offered, nor one with no rank.
-export const pickOf = (items, scope) => items.find((m) => m.rank != null && !m.prohibited && !isRetired(m) && (scope !== 'all' || m.runnable)) ?? null;
+const mayRun = (m) => m.runnable && !m.prohibited && !isRetired(m);
+// The best model and effort of `rows` (rowsOf) that can be run, with the routes `on` which it can: null where none can.
+// It may be another effort than its row shows, where no route runs the best one. Of two alike, the first.
+export function pickOf(rows) {
+  let pick = null;
+  for (const { m, efforts, ways } of rows) {
+    if (!mayRun(m)) continue;
+    for (const e of efforts) {
+      if (e.exact == null || (pick && e.exact <= pick.e.exact)) continue;
+      const on = ways.filter((r) => r.runnable && isAt(r, e.effort));
+      if (on.length) pick = { m, e, on };
+    }
+  }
+  return pick;
+}
 
 const NONE = 'Not known';
 const FRESH = [`Read in the last ${OLD_DAYS} days`, 'Older'];
@@ -146,9 +161,9 @@ const searchText = (m) => {
   return searched.get(m);
 };
 const largest = (a, b) => (a === b ? 0 : a == null ? 1 : b == null ? -1 : b - a);
-// The rows of `items` that the search and filters keep, in the order they came: each { m, best, efforts }, the
-// efforts best first. A filter on an effort leaves only the efforts that meet it, so a row is then its model's
-// best among those, and the rows go by that one's exact score, as the shown one stops at 0 and 100.
+// The rows of `items` that the search and filters keep, in the order they came: each { m, best, efforts, ways }, the
+// efforts best first and `ways` the routes that meet the filters. A filter on an effort leaves only the efforts that
+// meet it, so a row is then its model's best among those, and the rows go by that one's exact score, as the shown one is rounded.
 // One with none is last, and equal ones keep the order they came in.
 export function rowsOf(items, { query = '', filters = {}, fx = {}, now = Date.now() } = {}) {
   const want = query.trim().toLowerCase();
@@ -162,10 +177,12 @@ export function rowsOf(items, { query = '', filters = {}, fx = {}, now = Date.no
   const out = [];
   for (const m of items) {
     if (want && !searchText(m).includes(want)) continue;
-    if (!meets(ofModel, m) || (ofRoute.length && !waysOf(m).some((r) => meets(ofRoute, r)))) continue;
+    if (!meets(ofModel, m)) continue;
+    const ways = ofRoute.length ? waysOf(m).filter((r) => meets(ofRoute, r)) : waysOf(m);
+    if (ofRoute.length && !ways.length) continue;
     const efforts = cut ? m.efforts.filter((e) => e.measured && meets(ofEffort, e) && (max == null || (poundsOf(e, fx) ?? Infinity) <= max)) : m.efforts;
     if (cut && !efforts.length) continue;
-    out.push({ m, best: efforts[0] ?? null, efforts });
+    out.push({ m, best: efforts[0] ?? null, efforts, ways });
   }
   return cut ? out.sort((a, b) => largest(a.best.exact, b.best.exact)) : out;
 }
@@ -175,15 +192,20 @@ const less = (a, b, what) => {
   const v = Math.round((1 - a / b) * 100);
   return v === 0 ? `the same ${what}` : `${Math.abs(v)}% ${v < 0 ? 'more' : 'less'} ${what}`;
 };
-// Why `best` was picked, against the highest coding index of the models that can be run.
-export function pickWhy(best, items) {
-  const rows = items.filter((m) => m.runnable).flatMap((m) => m.efforts).filter((e) => e.score != null);
+// Why `best` was picked, against the highest coding index that can be run. An order that gives cost no weight says nothing of it.
+export function pickWhy(best, items, weights) {
+  const rows = items.filter(mayRun).flatMap((m) => m.efforts.filter((e) => e.score != null && waysOf(m).some((r) => r.runnable && isAt(r, e.effort))));
   if (!rows.length) return '';
-  const top = rows.reduce((a, b) => (b.coding_index > a.coding_index || (b.coding_index === a.coding_index && b.cost_micro < a.cost_micro) ? b : a));
+  const tie = weights.cost ? 'cost_micro' : 'time_s';
+  const top = rows.reduce((a, b) => (b.coding_index > a.coding_index || (b.coding_index === a.coding_index && b[tie] < a[tie]) ? b : a));
   const gap = Number((top.coding_index - best.coding_index).toFixed(1));
   if (gap === 0) return 'The top score of the models you can run.';
-  if (gap < 0) return `${plural(-gap, 'point')} above the best of the models you can run.`;
-  return `${plural(gap, 'point')} below the top score of ${indexText(top)}, for ${less(best.cost_micro, top.cost_micro, 'cost')} and ${less(best.time_s, top.time_s, 'time')}.`;
+  return `${plural(gap, 'point')} below the top score of ${indexText(top)}, for ${weights.cost ? `${less(best.cost_micro, top.cost_micro, 'cost')} and ` : ''}${less(best.time_s, top.time_s, 'time')}.`;
+}
+// Said of a pick (pickOf) measured in another tool than any it can be run in, or '' where it was not.
+export function measuredElsewhere({ e, on }) {
+  const own = uniq(on.map((r) => harnessName(r.harness))), its = harnessName(e.harness);
+  return its == null || own.includes(its) ? '' : `Measured in ${its}. Desk runs it in ${listed(own)}.`;
 }
 // What the first model whose highest effort costs much more than its best one gains by it.
 export function effortWhy(items) {
