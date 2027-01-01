@@ -716,8 +716,8 @@ const TAIL_WORDS = new Set(['the', 'a', 'its', 'and', 'or', 'then', 'to', 'on', 
 
 // The clauses of a park that ask for something beside what `names(clause)` matches, as written: each that
 // neither matches nor lists the steps it did not reach (the tail the worker contract has every park
-// name). `names` is given a clause in lower case. `isTail(clause)` takes more clauses as that tail.
-export function parkOthers(question, names, isTail = () => false) {
+// name). `names` is given a clause in lower case.
+export function parkOthers(question, names) {
   // A tail clause starts with its marker, is no question (park-words.mjs tailSteps, which needs-you
   // reads too), and holds nothing but the tail's own steps after it, so a question that only mentions
   // the tail ("before the remaining steps, should we…", "not reached: the Jira comment, so confirm the
@@ -726,7 +726,7 @@ export function parkOthers(question, names, isTail = () => false) {
     const steps = tailSteps(s);
     return steps !== null && steps.split(/[\s,:()]+/).map((w) => w.replace(/^[-–—]+|[-–—]+$/g, '')).filter(Boolean).every((w) => TAIL_WORDS.has(w) || /^#?\d+$/.test(w));
   };
-  return parkClauses(question).filter((c) => { const s = c.toLowerCase(); return !names(s) && !isTail(s) && !tail(s); });
+  return parkClauses(question).filter((c) => { const s = c.toLowerCase(); return !names(s) && !tail(s); });
 }
 
 // Whether a park asks for nothing but what `names(clause)` matches: some clause matches, and every other

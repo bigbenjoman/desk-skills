@@ -566,7 +566,10 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
     t(`DS-2148 AC1 AC2 ${key}'s park asks for its comparison at its commit`, j([x.ask(), x.report.parked]), j([{ handler: 'compare-pass', params: {}, head }, []]));
   }
   const asks = (text) => { const x = pass('HT-1', text); return [x.ask()?.handler ?? null, x.report.parked]; };
-  for (const text of ['Please run host action compare-pass {}. Not reached: the PR', 'Need host action compare-pass {}: confirm the pass decides the same. Not reached: the PR', 'host action compare-pass {}, which AC3 needs. Not reached: the PR']) {
+  for (const text of ['Please run host action compare-pass {}. Not reached: the PR', 'I need you to run host action compare-pass {}. Not reached: the PR',
+    'Need host action compare-pass {}: AC3 compares the two passes. Not reached: the PR', 'host action compare-pass {}, which AC3 needs. Not reached: the PR',
+    "host action compare-pass {}. Not reached: recording the AC3 result in PR #3169's body; the review at the new head; the Jira comment.",
+    'host action compare-pass {} Not reached: the review verdict, confirm AC4, the Jira comment', 'host action compare-pass {} (not reached: the PR, answer the review)']) {
     t(`DS-2148 "${text}" asks for nothing else`, j(asks(text)), j(['compare-pass', []]));
   }
   for (const [text, beside] of [
@@ -574,6 +577,11 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
     ['host action compare-pass {}. Not reached: the PR. Please confirm the fee.', 'Please confirm the fee.'],
     ['host action compare-pass {}, and please confirm the fee. Not reached: the PR', 'host action compare-pass, and please confirm the fee.'],
     ['Confirm the fee, then host action compare-pass {}. Not reached: the PR', 'Confirm the fee, then host action compare-pass.'],
+    ['Confirm the fee before host action compare-pass {}. Not reached: the PR', 'Confirm the fee before host action compare-pass.'],
+    ['Add the config row, then host action compare-pass {}. Not reached: the PR', 'Add the config row, then host action compare-pass.'],
+    ['host action compare-pass {}, and let me know which fee to show. Not reached: the PR', 'host action compare-pass, and let me know which fee to show.'],
+    ['host action compare-pass {}: confirm the fee. Not reached: the PR', 'host action compare-pass: confirm the fee.'],
+    ['host action compare-pass {}. Not reached: the PR; please confirm the fee.', 'please confirm the fee.'],
   ]) {
     t(`DS-2148 AC3 "${text}" runs nothing, and the pass says why`, j(asks(text)), j([null, [`HT-1: host action compare-pass did not run: its park asks for something else beside it ("${beside}")`]]));
   }

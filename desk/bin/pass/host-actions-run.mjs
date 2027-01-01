@@ -53,9 +53,10 @@ import {
 import { worktreeHead } from '../live-read.mjs';
 import { SPEND_CEILING_KEY } from '../machine.mjs';
 import {
+  REQUEST_VERBS,
   listTail,
-  notReachedClause,
   parkClauses,
+  withoutNotReached,
 } from '../park-words.mjs';
 import { criteria } from '../ticket-refresh.mjs';
 import { parkOthers } from '../undraft.mjs';
@@ -64,16 +65,16 @@ import { existsSync } from 'node:fs';
 const short = (sha) => String(sha).slice(0, 9);
 
 // Whether the clause `s` naming host action `id`, in lower case, asks the person for something beside it:
-// a question, or a part of it that speaks to them ("…, and please confirm the fee"). The words leading up
-// to the action ("please run", "I need you to run") ask for the action itself.
-const ASKS = /^\W*(?:(?:so|but|also)\s+)?(?:please|confirm|choose|pick|decide|approve|answer|tell|say|send|give|provide|should|(?:can|could|would|will) you)\b|\byou\b/;
+// a question, or a part of it that speaks to them ("…, and please confirm the fee"). The words leading
+// straight into the action (LEAD: "please run", "I need you to run") ask for the action itself.
+const ASKS = new RegExp(String.raw`^\W*(?:(?:so|but|also)\s+)?(?:${REQUEST_VERBS}|let (?:me|us) know)\b|\b(?:please|you)\b`);
+const LEAD = /(?:\b(?:please|i need you to|ask desk to|(?:can|could|would|will) you(?: please)?)\s+)?(?:\b(?:run|start|approve)\s+)?(?:the\s+)?$/;
 function asksBeside(s, id) {
   if (s.includes('?')) return true;
   const name = `host action ${id}`;
   return s.split(/[,;]|\band\b|\bthen\b/).some((part) => {
     const at = part.indexOf(name);
-    const after = part.slice(at + name.length);
-    return at < 0 ? ASKS.test(part) : /\bplease\b/.test(after) || ASKS.test(after.replace(/^\s*:.*$/, ''));
+    return at < 0 ? ASKS.test(part) : ASKS.test(part.slice(0, at).replace(LEAD, '')) || ASKS.test(part.slice(at + name.length));
   });
 }
 
@@ -171,7 +172,8 @@ export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slu
       const alone = install ? parkClauses(req.rest).every((s) => names(s) || listTail(s)) : true;
       if (!install) {
         // Its "Not reached:" list is its own note of later steps, whatever the wording, never a request.
-        const others = parkOthers(req.rest, (s) => names(s) && !asksBeside(s, req.handler), notReachedClause);
+        // Cutting one leaves its full stop behind, which is no clause.
+        const others = parkOthers(withoutNotReached(req.rest), (s) => names(s) && !asksBeside(s, req.handler)).filter((c) => /\w/.test(c));
         if (others.length) return no(`its park asks for something else beside it ("${cutText(others.join(' '), 200)}")`);
       }
       const head = worktreeHead(t.worktree);

@@ -66,6 +66,7 @@
 import { homedir } from 'node:os';
 import { join, posix } from 'node:path';
 import { cutText } from './cut-text.mjs';
+import { hostFixtureOf } from './host-actions.mjs';
 import { isMain } from './is-main.mjs';
 import { isRealDay } from './machine.mjs';
 
@@ -281,12 +282,12 @@ function fileCond(raw) {
   return p.startsWith('~') || p.startsWith('$') || climbs(p) ? refuse : { kind: 'file-exists', path: posix.normalize(p), root: 'worktree' };
 }
 
-// The host action result a file-exists condition names (host-actions.mjs hostFixtureName, in a ticket's
-// fixtures folder): { key, handler, head }, or null for any other condition.
-const HOST_RESULT = /(?:^|\/)fixtures\/([^/]+)\/host-([a-z][a-z0-9-]*)-([0-9a-f]{7,40})\.json$/;
+// The host action result a file-exists condition names, in a ticket's fixtures folder: { key, handler,
+// head }, or null for any other condition.
 export function hostResultOf(c) {
-  const m = c?.kind === 'file-exists' ? HOST_RESULT.exec(String(c.path ?? '')) : null;
-  return m ? { key: m[1], handler: m[2], head: m[3] } : null;
+  const m = c?.kind === 'file-exists' ? /(?:^|\/)fixtures\/([^/]+)\/([^/]+)$/.exec(String(c.path ?? '')) : null;
+  const result = m && hostFixtureOf(m[2]);
+  return result ? { key: m[1], ...result } : null;
 }
 
 // {ok: true, cond} or {ok: false, why}. Nothing given is none. `here` is this repo's owner/name: a PR

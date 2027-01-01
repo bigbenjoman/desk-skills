@@ -322,10 +322,16 @@ export const holdCheckIds = (registry = REGISTRY) => registry.ids().filter((id) 
 // The fixture a host action's output is saved as for ticket head `head`: host-<id>-<head>, so a worker
 // whose branch has moved on is never handed a result for another commit (live-read.mjs copyFixtures).
 export const hostFixtureName = (id, head) => `host-${id}-${head}`;
-// The head a fixture file name was saved for, or null when it is not a host action's.
+// A fixture file name as { handler, head }, the head as written, so perhaps cut short, or null when it is
+// not a host action's.
+export function hostFixtureOf(file) {
+  const m = /^host-([a-z][a-z0-9-]*)-([0-9a-f]{7,40})\.json$/.exec(String(file ?? ''));
+  return m ? { handler: m[1], head: m[2] } : null;
+}
+// The head a fixture file name was saved for, or null when it is not one desk saved for a host action.
 export function hostFixtureHead(file) {
-  const m = /^host-[a-z][a-z0-9-]*-([0-9a-f]{40})\.json$/.exec(String(file ?? ''));
-  return m ? m[1] : null;
+  const head = hostFixtureOf(file)?.head;
+  return head?.length === 40 ? head : null;
 }
 
 // §4 Host actions items: one handler id per span. An id the registry does not hold, or an item carrying
