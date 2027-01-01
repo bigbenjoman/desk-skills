@@ -17,7 +17,7 @@ const { fixTryQuote } = await import('../desk/bin/pass/shared.mjs');
 const { decideConflictNow } = await import('../desk/bin/pass/fix-tries.mjs');
 const { sendFixTry } = await import('../desk/bin/pass/fix-tries-run.mjs');
 const { runSteps } = await import('../desk/bin/pass/run-phase.mjs');
-const { conflictLeft } = await import('../desk/bin/desk-q-conflict.mjs');
+const { conflictLeft, withConflictFiles } = await import('../desk/bin/desk-q-conflict.mjs');
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -61,6 +61,18 @@ t('nor files read at an older head, which this one may have repaired', need(tick
   t('its row names src/b.ts only', need(x), B_ONLY);
   t('so it does with no stuck reason, or another\'s', [need({ ...x, stuck: null }), need({ ...x, stuck: { why: 'review not clean after 2 fix tries', head: 'h6' } })].join(' | '), `${B_ONLY} | needs: review not clean after 2 fix tries · ${B_ONLY.slice(7)}`);
   t('and the audit is given that same list', conflictLeft(x)?.join(), 'src/b.ts');
+}
+// No file to name, and the reason the pass recorded for that.
+{
+  const WHY = 'git could not fetch its branch and main', SAID = ` · conflicting files not listed: ${WHY}`;
+  const unlisted = (more = {}, head = 'h2') => ticket(atHead, { conflict_now: { pr: 55, head, files: [], unread: WHY }, ...more });
+  t('the saved reason is said where there is no list', need(unlisted()), `${UNNAMED}${SAID}`);
+  t('a reason saved at an older head is not', need(unlisted({}, 'h1')), UNNAMED);
+  t('stuck on the conflict or on its review, the reason follows', [need(unlisted({ stuck: { why: 'still in conflict with main after 1 fix try', head: 'h2' } })), need(unlisted({ stuck: { why: 'review not clean after 2 fix tries', head: 'h2' } }))].join(' | '),
+    `${UNNAMED}${SAID} | needs: review not clean after 2 fix tries · ${UNNAMED.slice(7)}${SAID}`);
+  const item = (said) => { const i = withConflictFiles(unlisted(), { need: said }, 'main'); return `${i.need} (${i.putOffNeed})`; };
+  t('needs-you says it too, put off by its words without it', [item('PR #55 is in conflict with main.'), item('Settle the review')].join(' | '),
+    `PR #55 is in conflict with main. Conflicting files not listed: ${WHY}. (PR #55 is in conflict with main.) | Settle the review. It is also in conflict with main: resolve that on its branch too. Conflicting files not listed: ${WHY}. (Settle the review)`);
 }
 // The last one made, though not marked finished yet: no try comes after it.
 const inFlight = { fix: { try: 2, of: 2, pr: 55, kind: 'conflict' } };

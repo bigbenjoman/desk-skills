@@ -378,11 +378,14 @@ const SHA = /^[0-9a-f]{40}$/;
 // Kept each pass on a done ticket whose PR is in conflict after a conflict try, as `conflict_now`
 // ({ pr, head, files }), beside its stuck reason and from the read that reason was made from: the one list
 // desk-q's rows and its audit name (desk-q-conflict.mjs conflictShown), whatever file an earlier try was
-// for. A read that fails keeps the list read at the same head, never an older head's, and one no longer in
-// conflict drops it.
+// for. A read that names none keeps the list read at the same head, never an older head's; with no list to
+// keep, it records why instead ({ pr, head, files: [], unread }). One no longer in conflict drops it. A
+// conflict try records the same as it is sent (pass/fix-tries-run.mjs sendFixTry).
 // The snapshot: { tickets: [ticket], dry }.
 // Actions, beside `set` ("->" is what the handler returns):
 //   conflict-files {key, branch}     -> the files the PR conflicts on now, or null
+//   conflict-unread {key, branch}    -> why that read named none
+export const conflictNow = ({ pr, head }, files, unread) => ({ pr, head: head ?? null, ...(files?.length ? { files } : { files: [], unread }) });
 export function* decideConflictNow(s) {
   if (s.dry) return;
   for (const t of s.tickets) {
@@ -391,8 +394,11 @@ export function* decideConflictNow(s) {
     const was = t.conflict_now ?? null;
     let now = null;
     if (prInConflict(ps) && conflictTries(t.fix_tries).length) {
-      const files = yield { type: 'conflict-files', key: t.key, branch: ps.branch ?? t.branch };
-      now = files?.length ? { pr: ps.pr, head: ps.head ?? null, files } : conflictNowAt(was, ps);
+      const branch = ps.branch ?? t.branch;
+      const files = yield { type: 'conflict-files', key: t.key, branch };
+      const kept = conflictNowAt(was, ps);
+      now = !files?.length && kept?.files?.length ? kept
+        : conflictNow(ps, files, files?.length ? null : yield { type: 'conflict-unread', key: t.key, branch });
     }
     if (JSON.stringify(now) !== JSON.stringify(was)) yield set(t.key, `conflict_now=${JSON.stringify(now)}`);
   }

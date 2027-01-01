@@ -25,6 +25,12 @@ export function conflictShown(t) {
   if (!prInConflict(ps) || conflictUnread(t) || !conflictSpent(t.fix_tries, inFlight(t) ? '' : ps.head ?? null)) return null;
   return conflictNowAt(t.conflict_now, ps)?.files ?? [];
 }
+// Where conflictShown names no file, why the last read at the PR's head named none (`conflict_now.unread`), as
+// the rows say it; else null, one with no such reason recorded included.
+export function conflictUnlisted(t) {
+  const why = conflictShown(t)?.length === 0 ? conflictNowAt(t.conflict_now, prStatusOf(t))?.unread : null;
+  return why ? `conflicting files not listed: ${why}` : null;
+}
 // The same for the audit (desk-q-audit-input.mjs), which leaves out a PR with a fix try in flight.
 export const conflictLeft = (t) => (inFlight(t) ? null : conflictShown(t));
 
@@ -37,23 +43,29 @@ const rowSaysConflict = (text) => /\bstill in conflict with (?:its base|\S+) aft
 
 // `need` (desk-q-model.mjs prNeed) of a PR with a conflict no try is left for: the person's, whatever else
 // it waits on, since nothing merges it until they resolve it. A step of theirs already said keeps its reason and gains
-// the conflict where it names none, or its files where it leaves any out. Any other PR's need is given back as it is.
+// the conflict where it names none, or its files where it leaves any out. With no file to name, why follows
+// (conflictUnlisted). Any other PR's need is given back as it is.
 export function withConflict(t, need, base = 'its base') {
   const files = conflictShown(t);
   if (!files) return need;
   const text = stillInConflict(t, t.fix_tries, base, files);
-  if (need.k !== 'needs' || need.why.code === 'conflict') return { k: 'needs', why: { code: 'conflict', base, text }, segs: [[text, FAIL]] };
+  const unlisted = conflictUnlisted(t), why = unlisted ? [[` · ${unlisted}`, FAIL]] : [];
+  if (need.k !== 'needs' || need.why.code === 'conflict') return { k: 'needs', why: { code: 'conflict', base, text }, segs: [[text, FAIL], ...why] };
   const said = need.segs.map((s) => s[0]).join('');
   const add = !rowSaysConflict(said) ? text : !files.every((f) => namesFile(said, f)) ? `conflicts in ${files.join(', ')}` : null;
-  return add ? { ...need, segs: [...need.segs, [` · ${add}`, FAIL]] } : need;
+  return add || unlisted ? { ...need, segs: [...need.segs, ...(add ? [[` · ${add}`, FAIL]] : []), ...why] } : need;
 }
 // The same for needs-you's PR item `item` of ticket t (needs-you.mjs itemOf): its need gains the conflict and
-// its files where another reason leads and leaves them out. It is put off by its words without them, so a
-// conflict that comes, goes or moves to other files brings nothing back.
+// its files where another reason leads and leaves them out, or why no file is named (conflictUnlisted). It is
+// put off by its words without them, so a conflict that comes, goes or moves to other files brings nothing back.
 export function withConflictFiles(t, item, base) {
-  const files = conflictShown(t) ?? [];
-  if (!files.length || (item.need.includes(`PR #${t.result?.pr} is in conflict with `) && files.every((f) => namesFile(item.need, f)))) return item;
-  return { ...item, putOffNeed: item.putOffNeed ?? item.rawNeed ?? item.need, need: `${item.need}${/[.?!]$/.test(item.need) ? '' : '.'} It is also in conflict with ${base ?? 'its base'} in ${files.join(', ')}: resolve that on its branch too.` };
+  const files = conflictShown(t) ?? [], unlisted = conflictUnlisted(t);
+  const led = item.need.includes(`PR #${t.result?.pr} is in conflict with `);
+  if (!unlisted && (!files.length || (led && files.every((f) => namesFile(item.need, f))))) return item;
+  const also = `It is also in conflict with ${base ?? 'its base'}`;
+  const add = !unlisted ? `${also} in ${files.join(', ')}: resolve that on its branch too.`
+    : `${led ? '' : `${also}: resolve that on its branch too. `}${unlisted[0].toUpperCase()}${unlisted.slice(1)}.`; // cut-ok: a first letter
+  return { ...item, putOffNeed: item.putOffNeed ?? item.rawNeed ?? item.need, need: `${item.need}${/[.?!]$/.test(item.need) ? '' : '.'} ${add}` };
 }
 
 // A draft's undraft record that says it has a merge conflict with its base (undraft.mjs undraftCall).
