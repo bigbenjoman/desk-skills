@@ -374,6 +374,9 @@ export function* decideConflictReads(s) {
 }
 const SHA = /^[0-9a-f]{40}$/;
 
+// The `conflict_now` record: the files a PR conflicts on at its head, or why none are named.
+export const conflictNow = ({ pr, head }, files, unread) => ({ pr, head: head ?? null, ...(files?.length ? { files } : { files: [], unread }) });
+
 // ---- the files a PR conflicts on now -----------------------------------------
 // Kept each pass on a done ticket whose PR is in conflict after a conflict try, as `conflict_now`
 // ({ pr, head, files }), beside its stuck reason and from the read that reason was made from: the one list
@@ -385,7 +388,6 @@ const SHA = /^[0-9a-f]{40}$/;
 // Actions, beside `set` ("->" is what the handler returns):
 //   conflict-files {key, branch}     -> the files the PR conflicts on now, or null
 //   conflict-unread {key, branch}    -> why that read named none
-export const conflictNow = ({ pr, head }, files, unread) => ({ pr, head: head ?? null, ...(files?.length ? { files } : { files: [], unread }) });
 export function* decideConflictNow(s) {
   if (s.dry) return;
   for (const t of s.tickets) {
