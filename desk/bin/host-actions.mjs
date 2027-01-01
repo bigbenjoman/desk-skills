@@ -322,10 +322,30 @@ export const holdCheckIds = (registry = REGISTRY) => registry.ids().filter((id) 
 // The fixture a host action's output is saved as for ticket head `head`: host-<id>-<head>, so a worker
 // whose branch has moved on is never handed a result for another commit (live-read.mjs copyFixtures).
 export const hostFixtureName = (id, head) => `host-${id}-${head}`;
-// The head a fixture file name was saved for, or null when it is not a host action's.
+// The head in a name desk gives a host action's file, as written: perhaps cut short, or still a placeholder
+// (`<head>`, `*`).
+const HEAD_IN_NAME = String.raw`([0-9a-f]{7,40}|[<{$*][^/]*?)`;
+const FIXTURE_NAME = new RegExp(String.raw`^host-([a-z][a-z0-9-]*?)-${HEAD_IN_NAME}\.json$`);
+// A fixture file name as { handler, head }, or null when it is not a host action's.
+export function hostFixtureOf(file) {
+  const m = FIXTURE_NAME.exec(String(file ?? ''));
+  return m ? { handler: m[1], head: m[2] } : null;
+}
+// The host action a path's file is written by: { key, handler, head }, or null for any other file. That is
+// its fixture, in any folder (the ticket's fixtures or the copy in its worktree, whose folder gives the
+// ticket; `key` is null elsewhere), or what its run leaves in the repo's host action folder (requestStem).
+const RUN_FILE = new RegExp(String.raw`(?:^|/)host-actions/(?:(?:run|jobs)/)?([^/]+?)-${HEAD_IN_NAME}-([a-z][a-z0-9-]*)(?:\.(?:job\.|result\.)?json|\.log|/[^/]+)$`);
+export function hostResultFile(path) {
+  const parts = String(path ?? '').split('/');
+  const fixture = hostFixtureOf(parts.at(-1));
+  if (fixture) return { key: /^(?:\.desk-)?fixtures$/.test(parts.at(-3) ?? '') ? parts.at(-2) : null, ...fixture };
+  const m = RUN_FILE.exec(String(path ?? ''));
+  return m ? { key: m[1], handler: m[3], head: m[2] } : null;
+}
+// The head a fixture file name was saved for, or null when it is not one desk saved for a host action.
 export function hostFixtureHead(file) {
-  const m = /^host-[a-z][a-z0-9-]*-([0-9a-f]{40})\.json$/.exec(String(file ?? ''));
-  return m ? m[1] : null;
+  const head = hostFixtureOf(file)?.head;
+  return head?.length === 40 ? head : null;
 }
 
 // §4 Host actions items: one handler id per span. An id the registry does not hold, or an item carrying
