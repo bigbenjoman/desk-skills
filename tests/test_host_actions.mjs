@@ -569,7 +569,8 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   for (const text of ['Please run host action compare-pass {}. Not reached: the PR', 'I need you to run host action compare-pass {}. Not reached: the PR',
     'Need host action compare-pass {}: AC3 compares the two passes. Not reached: the PR', 'host action compare-pass {}, which AC3 needs. Not reached: the PR',
     "host action compare-pass {}. Not reached: recording the AC3 result in PR #3169's body; the review at the new head; the Jira comment.",
-    'host action compare-pass {} Not reached: the review verdict, confirm AC4, the Jira comment', 'host action compare-pass {} (not reached: the PR, answer the review)']) {
+    'AC3 needs host action compare-pass {}. Not reached: the PR', 'For AC3 and AC4, run the host action compare-pass {}', 'Waiting on `host action compare-pass {}` (for AC3).', 'So I need to run host action compare-pass {} because AC3 needs it',
+    'host action compare-pass {} Not reached: the review verdict, confirm AC4, the Jira comment','host action compare-pass {} (not reached: the PR, answer the review)']) {
     t(`DS-2148 "${text}" asks for nothing else`, j(asks(text)), j(['compare-pass', []]));
   }
   for (const [text, beside] of [
@@ -582,6 +583,15 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
     ['host action compare-pass {}, and let me know which fee to show. Not reached: the PR', 'host action compare-pass, and let me know which fee to show.'],
     ['host action compare-pass {}: confirm the fee. Not reached: the PR', 'host action compare-pass: confirm the fee.'],
     ['host action compare-pass {}. Not reached: the PR; please confirm the fee.', 'please confirm the fee.'],
+    // In words no list of request verbs holds.
+    ['Merge #3169, then host action compare-pass {}. Not reached: the PR', 'Merge #3169, then host action compare-pass.'],
+    ['host action compare-pass {} once #3169 is merged. Not reached: the PR', 'host action compare-pass once #3169 is merged.'],
+    ['host action compare-pass {}, which AC3 needs, and rotate the key. Not reached: the PR', 'host action compare-pass, which AC3 needs, and rotate the key.'],
+    ['host action compare-pass {}: AC3 needs the fee settled. Not reached: the PR', 'host action compare-pass: AC3 needs the fee settled.'],
+    ['The fee is undecided, so run host action compare-pass {}. Not reached: the PR', 'The fee is undecided, so run host action compare-pass.'],
+    ['Do not run host action compare-pass {}. Not reached: the PR', 'Do not run host action compare-pass.'],
+    ['host action compare-pass {}, then host action replay {"suite": "test_pass_x.sh"}. Not reached: the PR', 'host action compare-pass, then host action replay {"suite": "test_pass_x.sh"}.'],
+    ['host action compare-pass {}. Подтвердите цену. Not reached: the PR', 'Подтвердите цену.'],
   ]) {
     t(`DS-2148 AC3 "${text}" runs nothing, and the pass says why`, j(asks(text)), j([null, [`HT-1: host action compare-pass did not run: its park asks for something else beside it ("${beside}")`]]));
   }
@@ -600,7 +610,18 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   const more = pass('HT-3', 'host action compare-pass {}. Which fee should the page show?', waits('HT-3'));
   more.step();
   t('DS-2148 AC3 one whose park asks for more runs nothing, and no longer waits on the file', j([more.ticket.park.clears_when, more.requeued]), j([{ kind: 'none' }, []]));
-  const dry = pass('HT-4', REAL['DS-2046'], waits('HT-4'), { dry: true });
+  for (const [key, what, clears] of [
+    ['HT-8', 'its worktree\'s copy', { path: `.desk-fixtures/HT-8/host-compare-pass-${head}.json`, root: 'worktree' }],
+    ['HT-9', 'that copy by its full path', { path: join(wt, '.desk-fixtures', 'HT-9', `host-compare-pass-${head}.json`), root: 'abs' }],
+    ['HT-10', 'the file in no ticket\'s folder', { path: `host-compare-pass-${head}.json`, root: 'worktree' }],
+    ['HT-11', 'the file with its commit left as <head>', { path: 'fixtures/HT-11/host-compare-pass-<head>.json', root: 'state' }],
+    ['HT-12', 'the record of its run', { path: `host-actions/HT-12-${head}-compare-pass.json`, root: 'state' }],
+  ]) {
+    const x = pass(key, REAL['DS-2050'], { kind: 'file-exists', ...clears });
+    x.step();
+    t(`DS-2148 AC5 a ticket waiting on ${what} has its comparison run`, j([x.ticket.park.clears_when.kind, x.requeued]), j(['host-action', [`host-compare-pass-${head}`]]));
+  }
+  const dry = pass('HT-4',REAL['DS-2046'], waits('HT-4'), { dry: true });
   dry.step();
   t('DS-2148 a dry run changes nothing', j([dry.ticket.park.clears_when, dry.requeued]), j([waits('HT-4'), []]));
   mkdirSync(join(state, 'fixtures', 'HT-5'), { recursive: true });

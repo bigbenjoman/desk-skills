@@ -66,7 +66,7 @@
 import { homedir } from 'node:os';
 import { join, posix } from 'node:path';
 import { cutText } from './cut-text.mjs';
-import { hostFixtureOf } from './host-actions.mjs';
+import { hostResultFile } from './host-actions.mjs';
 import { isMain } from './is-main.mjs';
 import { isRealDay } from './machine.mjs';
 
@@ -282,13 +282,9 @@ function fileCond(raw) {
   return p.startsWith('~') || p.startsWith('$') || climbs(p) ? refuse : { kind: 'file-exists', path: posix.normalize(p), root: 'worktree' };
 }
 
-// The host action result a file-exists condition names, in a ticket's fixtures folder: { key, handler,
+// The host action result a file-exists condition names, wherever it is (hostResultFile): { key, handler,
 // head }, or null for any other condition.
-export function hostResultOf(c) {
-  const m = c?.kind === 'file-exists' ? /(?:^|\/)fixtures\/([^/]+)\/([^/]+)$/.exec(String(c.path ?? '')) : null;
-  const result = m && hostFixtureOf(m[2]);
-  return result ? { key: m[1], ...result } : null;
-}
+export const hostResultOf = (c) => (c?.kind === 'file-exists' ? hostResultFile(c.path) : null);
 
 // {ok: true, cond} or {ok: false, why}. Nothing given is none. `here` is this repo's owner/name: a PR
 // named in it is this repo's, so no repo is stored for it.

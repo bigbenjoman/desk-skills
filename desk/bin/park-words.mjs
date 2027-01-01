@@ -42,7 +42,7 @@ const NOTE_OPEN = new RegExp(String.raw`(?:^|\n|(?<=[.?!]\s+)|(?<=host action [a
 export const withoutNotReached = (question) => String(question ?? '').replace(NOTE_BRACKETED, '').replace(NOTE_OPEN, '');
 
 // The words that open a request to the person.
-export const REQUEST_VERBS = 'please|confirm|choose|pick|decide|approve|answer|tell|say|send|add|set|give|provide|run|check|should';
+const REQUEST_VERBS = 'please|confirm|choose|pick|decide|approve|answer|tell|say|send|add|set|give|provide|run|check|should';
 
 // A tail item is a step only when it names one (STEP) and opens with no request (ASK): "Not reached:
 // the PR, so confirm the fee" and "…, provide the fee to use" still ask for the fee, so they stay.

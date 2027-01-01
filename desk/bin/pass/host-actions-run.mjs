@@ -53,7 +53,6 @@ import {
 import { worktreeHead } from '../live-read.mjs';
 import { SPEND_CEILING_KEY } from '../machine.mjs';
 import {
-  REQUEST_VERBS,
   listTail,
   parkClauses,
   withoutNotReached,
@@ -64,18 +63,18 @@ import { existsSync } from 'node:fs';
 
 const short = (sha) => String(sha).slice(0, 9);
 
-// Whether the clause `s` naming host action `id`, in lower case, asks the person for something beside it:
-// a question, or a part of it that speaks to them ("…, and please confirm the fee"). The words leading
-// straight into the action (LEAD: "please run", "I need you to run") ask for the action itself.
-const ASKS = new RegExp(String.raw`^\W*(?:(?:so|but|also)\s+)?(?:${REQUEST_VERBS}|let (?:me|us) know)\b|\b(?:please|you)\b`);
+// Whether the clause `s` naming host action `id`, in lower case, may ask the person for something beside it:
+// a question, or any words but those asking for the action (LEAD: "please run", "I need you to run") and
+// those saying which criterion needs it (BEFORE, AFTER: "AC3 needs", "which AC3 needs"). Words nobody listed
+// count as a request, since no list of verbs holds every way to ask ("Merge #12, then host action …").
 const LEAD = /(?:\b(?:please|i need you to|ask desk to|(?:can|could|would|will) you(?: please)?)\s+)?(?:\b(?:run|start|approve)\s+)?(?:the\s+)?$/;
+const AC = String.raw`ac-?\d+(?:(?:\s*,\s*|\s+and\s+)ac-?\d+)*`;
+const GAP = String.raw`[^\p{L}\p{N}]*`;
+const BEFORE = new RegExp(String.raw`^${GAP}(?:(?:so|but|also)\b${GAP})?(?:for ${AC}|(?:i |we |${AC} )?needs?(?: (?:desk )?to)?|waiting (?:on|for))?${GAP}$`, 'u');
+const AFTER = new RegExp(String.raw`^${GAP}(?:(?:(?:which|as|because|since|for) )?${AC}(?: (?:needs?|requires?|uses?|reads?|compares?)(?: (?:it|this|(?:its|the) result|the comparison|(?:the |both )?(?:two )?passes))?)?)?${GAP}$`, 'u');
 function asksBeside(s, id) {
-  if (s.includes('?')) return true;
-  const name = `host action ${id}`;
-  return s.split(/[,;]|\band\b|\bthen\b/).some((part) => {
-    const at = part.indexOf(name);
-    return at < 0 ? ASKS.test(part) : ASKS.test(part.slice(0, at).replace(LEAD, '')) || ASKS.test(part.slice(at + name.length));
-  });
+  const name = `host action ${id}`, at = s.indexOf(name);
+  return s.includes('?') || !BEFORE.test(s.slice(0, at).replace(LEAD, '')) || !AFTER.test(s.slice(at + name.length));
 }
 
 // `env` is desk-env.mjs, `dir` where the repo's host actions run and are logged, `dry` a dry run,
@@ -173,7 +172,7 @@ export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slu
       if (!install) {
         // Its "Not reached:" list is its own note of later steps, whatever the wording, never a request.
         // Cutting one leaves its full stop behind, which is no clause.
-        const others = parkOthers(withoutNotReached(req.rest), (s) => names(s) && !asksBeside(s, req.handler)).filter((c) => /\w/.test(c));
+        const others = parkOthers(withoutNotReached(req.rest), (s) => names(s) && !asksBeside(s, req.handler)).filter((c) => /[\p{L}\p{N}]/u.test(c));
         if (others.length) return no(`its park asks for something else beside it ("${cutText(others.join(' '), 200)}")`);
       }
       const head = worktreeHead(t.worktree);
@@ -201,7 +200,7 @@ export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slu
       const moved = new Set();
       const waited = (t) => {
         const r = t?.state === 'parked' && t.park && !t.park.claim?.session && !isHeld(t) ? hostResultOf(t.park.clears_when) : null;
-        if (!r || r.key !== t.key || r.handler === INSTALL_ID) return null;
+        if (!r || (r.key && r.key !== t.key) ||r.handler === INSTALL_ID) return null;
         try { if (existsSync(condPath(t.park.clears_when, { worktree: t.worktree, state }))) return null; } catch { /* no folder to look in: not there */ }
         return r;
       };

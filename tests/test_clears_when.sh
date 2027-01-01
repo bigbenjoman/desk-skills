@@ -919,6 +919,15 @@ console.log([of(ask), of(ask, JSON.stringify({ kind: 'host-action', handler: 'co
 ")
 check "DS-2148 AC4 the decider's prompt forbids that wait where a host action did not start, and only there" '[ "$(cut -d"|" -f1,2,3 <<< "$r")" = "true|false|false" ]'
 check "DS-2148 AC4 the file is refused as a condition by any path to it; another fixture is not" '[ "$(cut -d"|" -f4,5,6 <<< "$r")" = "false|false|true" ]'
+r=$(node --input-type=module -e "
+import { parseClearsWhen } from '$B/clears-when.mjs';
+const sha = 'a'.repeat(40), f = 'host-compare-pass-' + sha + '.json', run = '\$DESK_STATE/host-actions/';
+const ok = (x) => parseClearsWhen('file ' + x + ' exists').ok;
+console.log([['.desk-fixtures/H-1/' + f, './.desk-fixtures/H-1/' + f, '/w/.desk-fixtures/H-1/' + f, f, 'docs/' + f, '\$DESK_STATE/fixtures/H-1/host-compare-pass-<head>.json',
+  run + 'H-1-' + sha + '-compare-pass.json', run + 'jobs/H-1-' + sha + '-compare-pass.result.json', run + 'run/H-1-' + sha + '-compare-pass/stdout'].some(ok),
+  ['.desk-fixtures/H-1/gateway-models.json', 'tests/host-list.json', 'desk/bin/host-actions.mjs'].every(ok)].join('|'));
+")
+check "DS-2148 AC4 so are its worktree copy, a copy anywhere else and what its run leaves; no other file is" '[ "$r" = "false|true" ]'
 
 # ---- DS-563 AC3: an unreadable clears-when goes to the decider to restate, and to the person only as none ----
 r=$(node --input-type=module -e "
