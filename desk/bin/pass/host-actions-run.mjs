@@ -13,6 +13,12 @@ import {
   waitingOnRead,
 } from '../batch-state.mjs';
 import {
+  condPath,
+  describeCond,
+  hostResultOf,
+} from '../clears-when.mjs';
+import { cutText } from '../cut-text.mjs';
+import {
   INSTALL_ID,
   INSTALL_ROW,
   addedAt,
@@ -48,13 +54,28 @@ import { worktreeHead } from '../live-read.mjs';
 import { SPEND_CEILING_KEY } from '../machine.mjs';
 import {
   listTail,
+  notReachedClause,
   parkClauses,
 } from '../park-words.mjs';
 import { criteria } from '../ticket-refresh.mjs';
-import { parkOnlyNames } from '../undraft.mjs';
+import { parkOthers } from '../undraft.mjs';
 import { existsSync } from 'node:fs';
 
 const short = (sha) => String(sha).slice(0, 9);
+
+// Whether the clause `s` naming host action `id`, in lower case, asks the person for something beside it:
+// a question, or a part of it that speaks to them ("…, and please confirm the fee"). The words leading up
+// to the action ("please run", "I need you to run") ask for the action itself.
+const ASKS = /^\W*(?:(?:so|but|also)\s+)?(?:please|confirm|choose|pick|decide|approve|answer|tell|say|send|give|provide|should|(?:can|could|would|will) you)\b|\byou\b/;
+function asksBeside(s, id) {
+  if (s.includes('?')) return true;
+  const name = `host action ${id}`;
+  return s.split(/[,;]|\band\b|\bthen\b/).some((part) => {
+    const at = part.indexOf(name);
+    const after = part.slice(at + name.length);
+    return at < 0 ? ASKS.test(part) : /\bplease\b/.test(after) || ASKS.test(after.replace(/^\s*:.*$/, ''));
+  });
+}
 
 // `env` is desk-env.mjs, `dir` where the repo's host actions run and are logged, `dry` a dry run,
 // `q(...)` and `qRun([...])` its queue writes, `report` its report, `main` the main checkout, `base()` the
@@ -135,19 +156,26 @@ export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slu
     unparsed: row.errors.length ? `host actions: none run this pass, since config §4 Host actions does not parse: ${row.errors.join(', ')}. Run /desk-setup` : null,
 
     // The host action park `question` of ticket `t` asks for: { handler, params, head, gate? }, `gate` being
-    // the park.gate of one only the person's yes runs, or null, which leaves the park as it is.
+    // the park.gate of one only the person's yes runs, or null, which leaves the park as it is. Null for a
+    // park naming an action always comes with a line on why nothing ran.
     requestOf(t, question, mode) {
-      if (!t.worktree || !existsSync(t.worktree) || needsSession(t)) return null;
       const req = hostActionPark(question);
       if (!req) return null;
+      const no = (why) => { report.parked.push(`${t.key}: host action ${req.handler} did not run: ${why}`); return null; };
+      if (!t.worktree || !existsSync(t.worktree)) return no('the ticket has no worktree on this computer');
+      if (needsSession(t)) return no('the ticket goes to an interactive session');
       const install = req.handler === INSTALL_ID;
-      if (isSpine(t) && !install) return null;
+      if (isSpine(t) && !install) return no('the ticket is its batch\'s spine');
       const names = (s) => s.toLowerCase().includes(`host action ${req.handler}`);
       // A worker asks for packages mid-build, so every step may still be ahead of it.
-      const alone = install ? parkClauses(req.rest).every((s) => names(s) || listTail(s)) : parkOnlyNames(req.rest, names);
-      if (!alone && !install) return null;
+      const alone = install ? parkClauses(req.rest).every((s) => names(s) || listTail(s)) : true;
+      if (!install) {
+        // Its "Not reached:" list is its own note of later steps, whatever the wording, never a request.
+        const others = parkOthers(req.rest, (s) => names(s) && !asksBeside(s, req.handler), notReachedClause);
+        if (others.length) return no(`its park asks for something else beside it ("${cutText(others.join(' '), 200)}")`);
+      }
       const head = worktreeHead(t.worktree);
-      if (!head) return null;
+      if (!head) return no('the head of the ticket\'s worktree could not be read');
       const c = alone ? admitRequest({ ...req, key: t.key, head }, { enabled: enabled(), dir, registry, ctx: { repo: t.worktree, head, base: base(), managers: managers(), added: t.deps_added } })
         : { def: registry.get(INSTALL_ID), error: 'its park asks for something else beside the packages, so no answer to it adds them: they are asked for alone' };
       if (c.error) {
@@ -160,7 +188,35 @@ export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slu
       }
       const request = { handler: c.def.id, params: c.params, head };
       if (install) return { ...request, gate: { mode, asked: true, why: 'adding a package is always asked' } };
-      return actionRecord(dir, t.key, head, c.def.id) ? null : request;
+      return actionRecord(dir, t.key, head, c.def.id) ? no(`it was already handled at ${short(head)}`) : request;
+    },
+
+    // A ticket waiting on the result file of a host action its own park asks for, where that file is not
+    // there, waits on the action instead, so `step` starts or collects it. Nothing else writes the file,
+    // so one whose park asks for no such run waits on nothing, and is the person's. -> the keys now waiting
+    // on the action
+    rewait(tickets) {
+      const moved = new Set();
+      const waited = (t) => {
+        const r = t?.state === 'parked' && !t.park.claim?.session && !isHeld(t) ? hostResultOf(t.park.clears_when) : null;
+        if (r?.key !== t?.key || r.handler === INSTALL_ID) return null;
+        try { if (existsSync(condPath(t.park.clears_when, { worktree: t.worktree, state }))) return null; } catch { /* no folder to look in: not there */ }
+        return r;
+      };
+      for (const { key } of tickets.filter(waited)) {
+        const t = ticketNow(key), r = waited(t);
+        if (!r) continue;
+        const was = describeCond(t.park.clears_when);
+        if (dry) { report.clears.push(`${key}: waits on ${was}, which only host action ${r.handler} writes (dry run): left parked`); continue; }
+        const asked = hostActionPark(t.park.question)?.handler === r.handler;
+        const request = asked ? this.requestOf(t, t.park.question) : null;
+        q('set', key, `park.clears_when=${JSON.stringify(request ? { kind: HOST_ACTION, ...request } : { kind: 'none' })}`);
+        if (request) {
+          moved.add(key);
+          report.clears.push(`${key}: waited on ${was}, which nothing was writing: it now waits on host action ${r.handler} at ${short(request.head)}`);
+        } else report.parked.push(`${key}: waited on ${was}, which nothing will write${asked ? '' : `, as its park does not ask for host action ${r.handler}`}: recorded as none, to wait for an answer`);
+      }
+      return moved;
     },
 
     // Settles each park of `tickets` waiting on a host action. What a handler printed is saved as the
@@ -171,9 +227,10 @@ export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slu
     // Each is read again as its turn comes: an action before it can take minutes, in which the person may
     // answer, or take an answer back.
     step(tickets) {
+      const moved = this.rewait(tickets);
       if (!dry) sweepJobs(dir, { state, bootMs, waiting: (r) => { const w = ticketNow(r.key)?.park?.clears_when; return w?.kind === HOST_ACTION && w.handler === r.handler && w.head === r.head; } });
       const waits = (t) => waitingOnRead(t) && t.park.clears_when.kind === HOST_ACTION && !t.park.claim?.session && !isHeld(t);
-      for (const { key } of tickets.filter(waits)) {
+      for (const { key } of tickets.filter((t) => waits(t) || moved.has(t.key))) {
         const t = ticketNow(key);
         if (!waits(t)) continue;
         const c = t.park.clears_when;

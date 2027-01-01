@@ -11,7 +11,7 @@ let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
-const { parkWords, plainTerms } = await import(join(BIN, 'park-words.mjs'));
+const { notReachedClause, parkWords, plainTerms } = await import(join(BIN, 'park-words.mjs'));
 const { sessionPark, neverStep } = await import(join(BIN, 'batch-state.mjs'));
 const { parkOnlyNames } = await import(join(BIN, 'undraft.mjs'));
 
@@ -100,6 +100,8 @@ t('an aws CLI written as a full path is still its never step', neverStep('The wo
 const namesGate = (s) => /\bgate\b/.test(s);
 t('undraft still reads a tail of steps as the tail', parkOnlyNames('Re-run the gate. Not reached: the PR, the Jira comment.', namesGate), true);
 t('undraft still refuses a tail holding a request', parkOnlyNames('Re-run the gate. Not reached: the Jira comment, so confirm the fee.', namesGate), false);
+t('DS-2148 a "Not reached:" clause is known whatever it lists, and prose or another marker is not one',
+  ['Not reached: recording the AC3 result, the review at the new head', '(Steps not yet reached — AC3)', 'Not reached the PR', 'Before the steps not reached: which fee?', 'Remaining steps: confirm the fee'].map(notReachedClause).join(), 'true,true,false,false,false');
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);

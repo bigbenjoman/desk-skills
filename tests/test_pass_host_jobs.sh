@@ -20,7 +20,7 @@ export DESK_CONFIG="$T/config-h.md" DESK_QUEUE="$T/queue-h.json" DESK_AUTOPILOT_
 mkdir -p "$T/state-h/logs"; HD="$T/state-h/host-actions"; cd "$T/hrepo" || exit 1
 q init h; q set-batch concurrency=5
 ask(){ q add "$1"; q set "$1" state=running lane=A "branch=fix/$1" "worktree=$T/wt/$1" "session_id=run-$1"
-  say "AUTOPILOT_PARK: host action compare-pass {}. Not reached: the PR" > "$T/state-h/logs/$1.log"; }
+  say "AUTOPILOT_PARK: host action compare-pass {}. Not reached: recording the AC3 result in PR #3169's body and on the ticket, the review at the new head" > "$T/state-h/logs/$1.log"; }
 tree(){ git -C "$T/hrepo" worktree add -q -b "fix/$1" "$T/wt/$1" main 2>/dev/null; git -C "$T/wt/$1" commit -q --allow-empty -m "$1"; }
 head_of(){ git -C "$T/wt/$1" rev-parse HEAD; }
 job(){ jq -r "$2" "$HD/jobs/$1-$(head_of "$1")-compare-pass.job.json" 2>/dev/null; }
@@ -72,5 +72,19 @@ out=$(node "$B/pass.mjs" 2>&1; node "$B/pass.mjs" 2>&1); H4=$(head_of H-4)
 check "DS-2080 AC7 the next pass collects its result, and it ran once" \
   '[ "$(field H-4 state)" != "\"parked\"" ] && [ -f "$T/state-h/fixtures/H-4/host-compare-pass-$H4.json" ] && [ "$(wc -l < "$T/ran" | tr -d " ")" = 2 ]'
 check "DS-2080 AC7 no exported tree is left behind" '[ -z "$(ls "$HD/run" 2>/dev/null)" ]'
+
+# H-5 was parked by a release that did not read its list, and the decider left it on the file only the run writes.
+tree H-5; H5=$(head_of H-5); q add H-5; H5F="$T/state-h/fixtures/H-5/host-compare-pass-$H5.json"
+q set H-5 state=parked lane=A branch=fix/H-5 "worktree=$T/wt/H-5" "park={\"question\":\"host action compare-pass {}. Not reached: recording the AC3 result in PR #3169's body and on the ticket, the review at the new head\",\"clears_when\":{\"kind\":\"none\"}}"
+out=$(node "$B/queue.mjs" clears-when H-5 "file $H5F exists" 2>&1); rc=$?
+check "DS-2148 AC4 the decider's command refuses a wait on a host action's result file, and records nothing" \
+  '[ $rc -ne 0 ] && grep -qF "is the result of host action compare-pass, which only a pass running that action writes" <<< "$out" && [ "$(field H-5 park.clears_when.kind)" = "\"none\"" ]'
+q set H-5 "park.clears_when={\"kind\":\"file-exists\",\"path\":\"$H5F\",\"root\":\"abs\"}"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-2148 AC5 a ticket already waiting on that file has its comparison started" \
+  '[ -n "$(job H-5 .pid)" ] && [ "$(field H-5 park.clears_when.kind)" = "\"host-action\"" ] && grep -qF "H-5: host action compare-pass started, in a process of its own: left parked" <<< "$out"'
+finished H-5
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-2148 AC5 and a later pass requeues it with the result" '[ "$(field H-5 state)" != "\"parked\"" ] && [ -f "$H5F" ]'
 
 echo "pass host jobs:$PASS passed, $FAIL failed"; cd /; rm -rf "$T"; [ "$FAIL" -eq 0 ]

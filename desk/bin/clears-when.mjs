@@ -23,7 +23,8 @@
 //   file <path> exists     the file is there: an absolute path, one relative to the ticket's worktree,
 //                          or one under the state directory written $DESK_STATE/<path>. `<path> exists`
 //                          with no `file` reads the same where the path cannot be anything else: an
-//                          absolute or $DESK_STATE path, or one whose last part has an extension
+//                          absolute or $DESK_STATE path, or one whose last part has an extension. A host
+//                          action's result file is refused (hostResultOf): only its run writes it
 //   ticket <KEY> in <repo> batch
 //                          the ticket is in the queue of a batch of that repo on this computer (its
 //                          name or owner/name), other than this one, whose orchestrator has a live beat
@@ -280,6 +281,14 @@ function fileCond(raw) {
   return p.startsWith('~') || p.startsWith('$') || climbs(p) ? refuse : { kind: 'file-exists', path: posix.normalize(p), root: 'worktree' };
 }
 
+// The host action result a file-exists condition names (host-actions.mjs hostFixtureName, in a ticket's
+// fixtures folder): { key, handler, head }, or null for any other condition.
+const HOST_RESULT = /(?:^|\/)fixtures\/([^/]+)\/host-([a-z][a-z0-9-]*)-([0-9a-f]{7,40})\.json$/;
+export function hostResultOf(c) {
+  const m = c?.kind === 'file-exists' ? HOST_RESULT.exec(String(c.path ?? '')) : null;
+  return m ? { key: m[1], handler: m[2], head: m[3] } : null;
+}
+
 // {ok: true, cond} or {ok: false, why}. Nothing given is none. `here` is this repo's owner/name: a PR
 // named in it is this repo's, so no repo is stored for it.
 export function parseClearsWhen(raw, { here = null } = {}) {
@@ -289,6 +298,8 @@ export function parseClearsWhen(raw, { here = null } = {}) {
     const m = re.exec(s);
     if (!m) continue;
     const cond = make(m, here);
+    const host = hostResultOf(cond);
+    if (host) return { ok: false, why: `"${filePath(cond)}" is the result of host action ${host.handler}, which only a pass running that action writes: a park it runs for waits on the action itself, and no other park ever gets the file` };
     return cond.why ? { ok: false, why: cond.why } : { ok: true, cond };
   }
   const file = /^(.+?)\s+exists$/i.exec(s)?.[1];

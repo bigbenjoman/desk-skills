@@ -31,6 +31,11 @@ export function tailSteps(clause) {
   return m ? s.slice(m[0].length).replace(/[.!;)]*$/, '') : null;
 }
 
+// Whether a clause opens "Not reached:", whatever it lists after that. Where the rest of a park is a
+// request desk answers itself (host-actions-run.mjs), that is the worker's own note of later steps.
+const NOT_REACHED = /^\(?(?:the )?(?:steps? )?not (?:yet )?reached\s*(?:[:—–]|-\s)/i;
+export const notReachedClause = (clause) => NOT_REACHED.test(String(clause ?? '').trim());
+
 // A tail item is a step only when it names one (STEP) and opens with no request (ASK): "Not reached:
 // the PR, so confirm the fee" and "…, provide the fee to use" still ask for the fee, so they stay.
 const STEP = /\b(?:prs?|draft|reviews?|self-review|desk-review|comments?|post|jira|tracker|ticket|transitions?|state|status|done|screenshots?|images?|upload|evidence|push|commit|merge|rebase|branch|tests?|verify|verification|typecheck|lint|build|implement\w*|tools?|stages?|hygiene|cleanup|handoff|deploy\w*|preview|qa|changelog|docs?|codex|specs?)\b/i;
