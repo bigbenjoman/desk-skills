@@ -76,6 +76,7 @@ import {
 import { takeableGap } from './fix-tries.mjs';
 import { answerEntriesSince } from './handoff.mjs';
 import { refusedLogin, refusedSince } from './health.mjs';
+import { hostActionPark } from './host-actions.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
 import {
   lookup,
@@ -823,6 +824,10 @@ export function deciderPrompt({ slug, report, items, rules, bin, state = null, w
   const onRestate = items.some((i) => i.restate != null) ? [
     `- an item with a "clears-when to restate" under it was parked with a condition no form reads, often a command or a sentence. Restate it once: where it names one fact a script can read, record that fact as one of the forms above (a \`gh pr view <n> … MERGED\` is \`pr <n> merged\`), keeping its meaning and adding nothing; where it names nothing a script can read (a person's answer, a comment, a sign-off), record \`none\` with \`node ${join(bin, 'queue.mjs')} clears-when <TICKET> none\`. Then deal with the item as the rest of these rules say: one now waiting on a recorded form is settled, and one recorded \`none\` goes to the person unless another rule settles it`,
   ] : [];
+  // Only when a parked item names a host action no pass is running, so a prompt without any reads as it always has.
+  const onHost = items.some((i) => i.kind === 'parked' && hostActionPark(i.text) && !passRunsOf(i.clears)) ? [
+    '- an item that names a `host action` is one no pass started: its result file (`host-<action>-<commit>.json`) is never written, so never record a clears-when on that file (it is refused). Hand it on with what it asks for beside the action, or why the action did not run, as its `why`, unless another rule settles it',
+  ] : [];
   // Only when an item has a previous park, so a prompt without any reads as it always has.
   const onRepeats = items.some((i) => i.prev?.question) ? [
     '- an item whose last requeue cleared a park asking the same thing in other words, with no answer under it, would only park again: hand it on, naming both parks in its `why`, rather than requeue it',
@@ -858,6 +863,7 @@ export function deciderPrompt({ slug, report, items, rules, bin, state = null, w
     `- read: \`node ${join(bin, 'queue.mjs')} render\`, \`desk-jira get <KEY>\`, \`gh pr view <n> --json state,isDraft,headRefOid\`, and ${DECIDER_STATE}${state ? ` (${state})` : ''} with the Read, Grep and Glob tools only. Run each allowed command on its own: no \`cd\`, pipe or \`;\`, which are refused`,
     `- never requeue a lane C ticket or a park that starts \`lane C\` or \`lane D\` (parked at triage on its lane), never requeue or record a clears-when for a park that starts \`${LEFT_PREFIX}\` (left in a finished feature batch), never answer a ${takes ? 'product, design or copy question other than by taking its recommended option as below' : 'product, design or copy question'}, and never act on anything that needs a config §3 row that is not \`yes\`: hand those on`,
     `- for a parked ticket you hand on that waits on something a script can read, record it so a later pass settles it with no session: \`node ${join(bin, 'queue.mjs')} clears-when <TICKET> "<${CLEARS_WHEN_FORMS}>"\``,
+    ...onHost,
     ...onRestate,
     ...onAnswers,
     ...onGateYes,

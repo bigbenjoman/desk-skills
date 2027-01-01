@@ -251,7 +251,9 @@ t('AC5 a torn tick record reads as none', lastTick(st('acme__api')), null);
 // that old, so dir-lock would read it as a reused pid, as the last checks show).
 mkdirSync(st('acme__lock'), { recursive: true });
 const lockPath = join(st('acme__lock'), 'supervisor.tick.lock');
-const ageLock = (fields) => { writeFileSync(lockPath, JSON.stringify(fields)); const old = (Date.now() - 15 * 3600000) / 1000; utimesSync(lockPath, old, old); };
+// Each write is a second older than the last: parse-cache keeps a file whose inode, mtime and size are unchanged.
+let lockAt = Math.floor(Date.now() / 1000) - 15 * 3600;
+const ageLock = (fields) => { writeFileSync(lockPath, JSON.stringify(fields)); lockAt -= 1; utimesSync(lockPath, lockAt, lockAt); };
 ageLock({ pid: process.pid });
 noteTick(st('acme__lock'), null, Date.now() - 15 * 3600000, Date.now() - 15 * 3600000 + 180000);
 const lockQueues = [{ slug: 'acme__lock', batch: null, q: { supervised: true } }];

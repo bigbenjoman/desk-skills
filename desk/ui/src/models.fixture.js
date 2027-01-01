@@ -2,13 +2,15 @@
 // score and source is made up. tests/test_desk_ui_models.mjs checks the shapes on the server's side.
 const HOUR = 60 * 60 * 1000, DAY = 24 * HOUR;
 export const SOURCE = { site: 'bench.example', licence: 'Example terms', attribution: 'Example Bench' };
-const WEIGHTS = { balance: [50, 25, 25], quality: [80, 10, 10], cost: [30, 60, 10], speed: [30, 10, 60] };
+const WEIGHTS = { balance: [50, 25, 25], plan: [67, 0, 33], quality: [80, 10, 10], cost: [30, 60, 10], speed: [30, 10, 60] };
 
 export const unmeasured = (name) => ({ effort: name, measured: false, harness: null, version: null, basis: null, coding_index: null, cost_micro: null, currency: null, cost_caveat: false, time_s: null, as_of: null, source: null, score: null, exact: null });
-export const route = (kind, more = {}) => ({ id: `${kind}-route`, provider: { claude: 'anthropic', codex: 'openai', 'opencode-go': 'opencode-go' }[kind], path: `${kind}/path`, effort: null, harness: kind === 'opencode-go' ? 'opencode' : kind,
+// A route given no effort is one at each of its model's (model): `effort: null` is one that sets none.
+export const route = (kind, more = {}) => ({ id: `${kind}-route`, provider: { claude: 'anthropic', codex: 'openai', 'opencode-go': 'opencode-go' }[kind], path: `${kind}/path`, harness: kind === 'opencode-go' ? 'opencode' : kind,
   region: 'eu', tools: ['Bash'], covered: true, runnable: true, plans: [{ kind, plan: 'Example plan' }], held: [], quota: 'read', price_changed_at: null, ...more });
-export const model = (id, efforts, more = {}) => ({ id, publisher: 'Glint', release: id, lifecycle: 'active', weights: 'closed', weight_licence: null, runnable: true, prohibited: false, desk_default: null, best_effort: efforts[0]?.effort ?? null,
-  efforts, routes: [route('claude')], rank: 1, ...more });
+const atEach = (efforts) => (r) => (r.effort !== undefined ? [r] : efforts.map((e) => ({ ...r, id: `${r.id}-${e.effort}`, effort: e.effort })));
+export const model = (id, efforts, { routes = [route('claude')], ...more } = {}) => ({ id, publisher: 'Glint', release: id, lifecycle: 'active', weights: 'closed', weight_licence: null, runnable: true, prohibited: false, desk_default: null, best_effort: efforts[0]?.effort ?? null,
+  efforts, routes: routes.flatMap(atEach(efforts)), rank: 1, ...more });
 // A model of the local view, with how it runs on one Mac and Arena's score of it, if any.
 export const open = (id, index, local, arena = null) => ({ id, publisher: 'Glint', release: id, lifecycle: 'active', weights: 'open', weight_licence: 'MIT', runnable: false, prohibited: false, coding_index: index, coding_source: index == null ? null : SOURCE, arena, local });
 export const ARENA = { site: 'arena.ai', attribution: 'Arena', licence: 'CC BY 4.0', board_at: '2026-12-23' };
@@ -24,7 +26,7 @@ export function modelsAt(now, { listed = new Date(now - HOUR).toISOString(), res
     cost_micro: usd == null ? null : usd * 1e6, currency: usd == null ? null : 'USD', cost_caveat: false, time_s: minutes == null ? null : minutes * 60, as_of: ago(1), source: SOURCE, score, exact: score, ...more });
   const rankedBody = (order, items, more = {}) => {
     const [coding_index, cost, time] = WEIGHTS[order];
-    return page(items, { ranking: { order, weights: { coding_index, cost, time }, log_scale: ['cost', 'time'], over: 'runnable', version: '2.1', basis: 'independent', harness: null, currency: 'USD', scores_read_at: ago(1), sources: [SOURCE.site] },
+    return page(items, { ranking: { order, weights: { coding_index, cost, time }, log_scale: ['cost', 'time'].filter((k) => k !== 'cost' || cost), version: '2.1', basis: 'independent', harness: null, currency: 'USD', scores_read_at: ago(1), sources: [SOURCE.site] },
       fx: { USD: { gbp: 0.78, as_of: '2026-12-23' } }, ...more });
   };
 
@@ -40,7 +42,7 @@ export function modelsAt(now, { listed = new Date(now - HOUR).toISOString(), res
   // A model as GET /api/models/<id> gives it: its routes in full, their listings and allowances, and what was seen of it.
   const listing = (id, more = {}) => ({ id, as_of: listed, held: [], source: { site: null, licence: 'Example terms', attribution: 'Glint' }, currency: null, input: null, output: null, cache_read: null, cache_write: null, missing: {}, ...more });
   const access = (id, pool, more = {}) => ({ id, pool_id: pool, kind: 'claude', plan: 'Example plan', source: 'subscriptions file', status: 'active', observed_at: listed, expires_at: resets, held: [], ...more });
-  const full = (id, kind, more = {}) => route(kind, { id, harness_version: '2.1.355', context: 200000, missing: {}, catalogue_held: [], entitlements: [access(`${id}-access`, 'pool')], listings: [listing('claude')], list_price: null, last_start: null, ...more });
+  const full = (id, kind, more = {}) => route(kind, { id, effort: null, harness_version: '2.1.355', context: 200000, missing: {}, catalogue_held: [], entitlements: [access(`${id}-access`, 'pool')], listings: [listing('claude')], list_price: null, last_start: null, ...more });
   const window = (name, used, more = {}) => ({ window: name, model_ids: null, used, limit: 100, unit: 'percent', resets_at: resets, observed_at: listed, stale: false, missing: {}, ...more });
   const seen = (metric, value, unit, more = {}) => ({ id: `${metric}-${more.token_class ?? ''}`, route_id: null, metric, version: '2.1', value, unit, currency: null, token_class: null, tier: null, basis: 'independent', harness: 'claude', harness_version: '2.1.300', effort: 'medium',
     as_of: ago(1), read_at: ago(1), source: SOURCE, missing: {}, ...more });

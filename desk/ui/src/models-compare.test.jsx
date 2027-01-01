@@ -72,6 +72,15 @@ describe('AC1 four models on one cost basis', () => {
     expect(charted()).toEqual({ Ace: 2, Bolt: 0.5, Crux: 1, Dune: 1.5 });
   });
 
+  it('DS-2144 they are asked for in the order chosen, on your plans too', async () => {
+    const { asked, again } = await show(['Ace', 'Bolt']);
+    again('/models');
+    fireEvent.click(screen.getByRole('button', { name: 'On my plans' }));
+    again('/models/compare');
+    await waitFor(() => expect(asked.at(-1).order).toBe('plan'));
+    await screen.findByRole('region', { name: 'Benchmark comparison' });
+  });
+
   it('a new cache share moves the table, the trade-off and the chart to the same pounds', async () => {
     await show(four);
     const cache = screen.getByLabelText('Cache hit');

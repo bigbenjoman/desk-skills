@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { Models } from './models.jsx';
-import { CREDIT_SITES, dayText, effortWhy, FIELDS, inScope, linkOf, readText, rowsOf } from './models-catalogue.js';
+import { CREDIT_SITES, dayText, effortWhy, FIELDS, inScope, linkOf, measuredElsewhere, readText, rowsOf } from './models-catalogue.js';
 import { eligibility, factsOf, rationale } from './models-route.js';
 import { ageText, commandOf, nextCheck, recoveredText, sourceNotice } from './models-sources.js';
 import { ARENA, model, modelsAt, open, route, SOURCE, unmeasured } from './models.fixture.js';
@@ -145,9 +145,9 @@ describe('AC1 finding a model', () => {
     expect(rowsOf([split], { filters: { provider: 'OpenAI', region: 'us' } })).toHaveLength(1);
   });
 
-  it('rows a filter re-sorts go by the exact score, where two shown as 100 are not the same', () => {
-    const past = (id, high, low) => model(id, [effort('high', 60, 1, 10, 100, { exact: high }), effort('low', 50, 1, 10, 100, { exact: low })]);
-    expect(rowsOf([past('A', 140, 101), past('B', 130, 120)], { filters: { effort: 'Low' } }).map((r) => r.m.id)).toEqual(['B', 'A']);
+  it('rows a filter re-sorts go by the exact score, where two shown alike are not the same', () => {
+    const near = (id, high, low) => model(id, [effort('high', 60, 1, 10, 90, { exact: high }), effort('low', 50, 1, 10, 80, { exact: low })]);
+    expect(rowsOf([near('A', 90.004, 80.001), near('B', 90.003, 80.002)], { filters: { effort: 'Low' } }).map((r) => r.m.id)).toEqual(['B', 'A']);
   });
 
   it('a catalogue of several pages is read to its end, and from its start again when it changes on the way', async () => {
@@ -220,7 +220,7 @@ describe('AC3 the table by keyboard', () => {
     fireEvent.click(box('B'));
     expect([box('B').checked, refused()]).toEqual([false, 'You can compare up to 4 models. Untick one to add B.']);
     box('C').focus();
-    fireEvent.click(screen.getByRole('button', { name: 'Fastest' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Speed first' }));
     await waitFor(() => expect(document.querySelector('[data-weights]').textContent).toContain('time 60%'));
     expect(box('C').checked).toBe(true);
     expect(document.activeElement).toBe(box('C'));
@@ -239,21 +239,22 @@ describe('AC4 AC5 AC9 the ranking', () => {
     expect(within(pick).getByRole('heading').textContent).toBe('Pro 5 at Medium');
     expect(pick.textContent).toContain('Best balance');
     expect(pick.textContent).toContain('2 points below the top score of 60, for 85% less cost and 77% less time.');
-    expect(cells(rowOf('Pro 5')).slice(1, 5)).toEqual(['74', '58', '£1.28', '14.9 min']);
+    expect(cells(rowOf('Pro 5')).slice(1, 5)).toEqual(['74.0', '58', '£1.28', '14.9 min']);
     expect(rowOf('Pro 5').textContent).toContain('Pro 5 · MediumGlint · Desk default');
     expect(rows()).toHaveLength(3);
   });
 
   it('another order asks the server for it, and re-ranks the pick, the rows and the weights shown', async () => {
-    const swapped = (order) => rankedBody(order, order === 'cost' ? [SWIFT(), PRO()] : [PRO(), SWIFT()]);
+    const cheapest = () => ({ ...SWIFT(), efforts: [effort('high', 49, 0.43, 19.4, 88)] });
+    const swapped = (order) => rankedBody(order, order === 'cost' ? [cheapest(), PRO()] : [PRO(), SWIFT()]);
     const { get } = await show('/models', { ranked: swapped });
     expect(document.querySelector('[data-weights]').textContent).toBe('Coding 50%, cost 25%, time 25%');
-    fireEvent.click(screen.getByRole('button', { name: 'Lowest cost' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cost first' }));
     await waitFor(() => expect(names()).toEqual(['Swift 2', 'Pro 5']));
     expect(get.mock.calls.some(([u]) => u.includes('order=cost') && u.includes('harness=any'))).toBe(true);
     expect(document.querySelector('[data-pick]').dataset.pick).toBe('Swift 2');
     expect(document.querySelector('[data-weights]').textContent).toBe('Coding 30%, cost 60%, time 10%');
-    expect(screen.getByRole('button', { name: 'Lowest cost' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Cost first' }).getAttribute('aria-pressed')).toBe('true');
   });
 
   it('AC9 the source is credited, the cost is the API price, and a caveat is marked and explained', async () => {
@@ -278,11 +279,108 @@ describe('AC4 AC5 AC9 the ranking', () => {
   });
 });
 
+describe('DS-2144 the recommendation follows what is shown', () => {
+  const picked = () => { const pick = document.querySelector('[data-pick]'); return pick && within(pick).getByRole('heading').textContent; };
+  const search = (value) => fireEvent.change(screen.getByLabelText('Find a model'), { target: { value } });
+  const filter = (values) => {
+    fireEvent.click(screen.getByRole('button', { name: /^Filters/ }));
+    const dialog = screen.getByRole('dialog', { name: 'Filter catalogue' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Clear filters' }));
+    for (const [label, value] of Object.entries(values)) fireEvent.change(within(dialog).getByLabelText(label), { target: { value } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Show matches' }));
+  };
+  const tinted = () => [...document.querySelectorAll('tr.bg-pick')].map((r) => r.dataset.row ?? r.dataset.effort);
+  // Its best effort is on no route, or on one that says no effort of its own.
+  const EDGE = (...more) => model('Edge 3', [effort('max', 65, 5, 40, 95), effort('low', 50, 1, 10, 60)], { routes: [route('claude', { effort: 'low' }), ...more] });
+
+  it('AC1 a search, a cost limit and an effort each leave the best of the rest, and clearing them brings the first back', async () => {
+    await show();
+    expect(picked()).toBe('Pro 5 at Medium');
+    search('swift');
+    expect([picked(), tinted()]).toEqual(['Swift 2 at High', ['Swift 2']]);
+    search('');
+    filter({ 'Most API £ a task': '1' });
+    expect(picked()).toBe('Swift 2 at High');
+    filter({ Effort: 'Max' });
+    expect(picked()).toBe('Pro 5 at Max');
+    filter({});
+    expect(picked()).toBe('Pro 5 at Medium');
+  });
+
+  it('AC1 a filter on a route leaves only the efforts that route runs', async () => {
+    const split = model('Split', [effort('high', 60, 2, 20, 80), effort('low', 50, 1, 10, 60)], { routes: [route('claude', { effort: 'high', region: 'eu' }), route('codex', { effort: 'low', region: 'us' })] });
+    await show('/models', { ranked: () => rankedBody('balance', [split, PRO()]) });
+    expect(picked()).toBe('Split at High');
+    filter({ Region: 'us' });
+    expect(picked()).toBe('Split at Low');
+  });
+
+  it('AC2 with no ranked model left that can be run there is none, whichever models are shown', async () => {
+    await show();
+    search('bare');
+    expect([names(), picked()]).toEqual([['Bare 1'], null]);
+    scope('all');
+    search('rival');
+    expect([names(), picked()]).toEqual([['Rival 9'], null]);
+    search('nothing like it');
+    expect(picked()).toBeNull();
+  });
+
+  it('AC9 a best effort no route can run is passed over, for another model or for the effort that can be', async () => {
+    await show('/models', { ranked: () => rankedBody('balance', [EDGE(route('codex', { effort: null })), PRO()]) });
+    expect([names(), picked()]).toEqual([['Edge 3', 'Pro 5'], 'Pro 5 at Medium']);
+    expect(document.querySelector('[data-pick]').textContent).toContain('2 points below the top score of 60,');
+    search('edge');
+    expect(picked()).toBe('Edge 3 at Low');
+    // Its own row is marked while it shows, and its model's once it is folded away.
+    expect(tinted()).toEqual(['low']);
+    fireEvent.click(screen.getByRole('button', { name: 'Hide efforts for Edge 3' }));
+    expect(tinted()).toEqual(['Edge 3']);
+  });
+
+  it('AC9 one whose route at its best effort is held is passed over too', async () => {
+    await show('/models', { ranked: () => rankedBody('balance', [EDGE(route('claude', { id: 'held', effort: 'max', runnable: false, held: ['rolled_back'] }))]) });
+    expect(picked()).toBe('Edge 3 at Low');
+  });
+
+  it('AC10 one measured in another tool than it is run in names both, and no other does', async () => {
+    await show();
+    const note = () => document.querySelector('[data-measured-in]')?.textContent ?? null;
+    expect(note()).toBeNull();
+    search('swift');
+    expect(note()).toBe('Measured in Glint CLI. Desk runs it in OpenCode.');
+    const [e, on] = [effort('high', 50, 1, 10, 50), [route('claude')]];
+    expect([measuredElsewhere({ e, on }), measuredElsewhere({ e: { ...e, harness: null }, on })]).toEqual(['', '']);
+  });
+
+  it('AC4 AC5 AC6 AC7 each order heads the score column with its own name, and only its own weights show', async () => {
+    await show();
+    const group = screen.getByRole('group', { name: 'Rank by' }), at = () => [document.querySelectorAll('th[scope="col"]')[1].textContent, document.querySelector('[data-weights]').textContent, document.querySelector('[data-pick] .font-medium').textContent];
+    expect(within(group).getAllByRole('button').map((b) => [b.textContent, b.getAttribute('aria-pressed')])).toEqual([['Balanced', 'true'], ['On my plans', 'false'], ['Quality first', 'false'], ['Cost first', 'false'], ['Speed first', 'false']]);
+    for (const [name, weights, title] of [['Balanced', 'Coding 50%, cost 25%, time 25%', 'Best balance'], ['On my plans', 'Coding 67%, time 33%', 'Best on your plans'], ['Quality first', 'Coding 80%, cost 10%, time 10%', 'Best for quality'],
+      ['Cost first', 'Coding 30%, cost 60%, time 10%', 'Best on a budget'], ['Speed first', 'Coding 30%, cost 10%, time 60%', 'Best for speed']]) {
+      fireEvent.click(within(group).getByRole('button', { name }));
+      await waitFor(() => expect(at()).toEqual([`${name}Out of 100`, weights, title]));
+    }
+  });
+
+  it('AC4 on your plans the reason given says nothing of the API cost, even where there is none', async () => {
+    await show('/models', { ranked: (order) => rankedBody(order, [model('Plain 4', [effort('medium', 58, null, 15, 74), effort('max', 60, null, 60, 53)])]) });
+    fireEvent.click(screen.getByRole('button', { name: 'On my plans' }));
+    await waitFor(() => expect(document.querySelector('[data-pick]').textContent).toContain('2 points below the top score of 60, for 75% less time.'));
+  });
+
+  it('AC8 two scores that round to the same whole number each show one decimal place', async () => {
+    await show('/models', { ranked: () => rankedBody('balance', [model('A', [effort('high', 60, 1, 10, 60.41)]), model('B', [effort('high', 59, 1, 10, 59.58)])]) });
+    expect(['A', 'B'].map((id) => cells(rowOf(id))[1])).toEqual(['60.4', '59.6']);
+  });
+});
+
 describe('AC6 every effort', () => {
   it('a row opens to each other effort in order, one with no result reading Not measured', async () => {
     await show();
     const efforts = () => [...document.querySelectorAll('tr[data-effort]')].map(cells);
-    expect(efforts()).toEqual([['Low', 'No score', 'Not measured', '–', '–', '', ''], ['Max', '53', '60', '£8.52', '1.1 hours', '', '']]);
+    expect(efforts()).toEqual([['Low', 'No score', 'Not measured', '–', '–', '', ''], ['Max', '53.0', '60', '£8.52', '1.1 hours', '', '']]);
     fireEvent.click(screen.getByRole('button', { name: 'Hide efforts for Pro 5' }));
     expect(efforts()).toEqual([]);
     expect(screen.getByRole('button', { name: 'Show efforts for Pro 5' }).getAttribute('aria-expanded')).toBe('false');
@@ -507,7 +605,7 @@ describe('DS-1890 AC1 the last good copy', () => {
     state = 'unreadable';
     rerender(at('/models', null));
     await waitFor(() => expect(notices().kept).toMatch(/^Refresh failed/));
-    fireEvent.click(screen.getByRole('button', { name: 'Fastest' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Speed first' }));
     await waitFor(() => expect(client.getQueryCache().getAll().some((q) => q.queryKey[0]?.includes('order=speed') && q.state.data?.kept)).toBe(true));
     expect(names()).toHaveLength(3);
     // The rows are the balance's, and are said to be.
@@ -530,7 +628,7 @@ describe('DS-1890 AC1 the last good copy', () => {
     const at = (path) => <Models path={path} go={() => {}} get={get} snapshot={snap(1)} />;
     const { rerender } = render(at('/models'));
     await waitFor(() => expect(names()).toHaveLength(3));
-    fireEvent.click(screen.getByRole('button', { name: 'Fastest' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Speed first' }));
     await waitFor(() => expect(document.querySelector('[data-weights]').textContent).toContain('time 60%'));
     client.removeQueries({ predicate: (q) => q.queryKey[0]?.includes('order=balance') });
     down = true;
@@ -568,7 +666,7 @@ describe('DS-1890 AC1 the last good copy', () => {
     state.down = true;
     render(<Models path="/models" go={() => {}} get={get} snapshot={snap(1)} />);
     await waitFor(() => expect(notices().kept).toMatch(/^Offline\./));
-    fireEvent.click(screen.getByRole('button', { name: 'Fastest' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Speed first' }));
     await waitFor(() => expect(notices().kept).toContain(when(new Date(readAt).toISOString())));
     expect(names()).toHaveLength(3);
   });
@@ -797,7 +895,7 @@ describe('DS-1886 the route drawer', () => {
     expect(all.map((li) => [li.dataset.route, li.querySelector('h4').textContent, verdict(li)])).toEqual([['medium', 'claude/pro-5', 'Eligible'], ['gateway', 'glint/models/pro-5', 'Not eligible'], ['max', 'claude/pro-5', 'Eligible']]);
     expect(all.map(said)).toEqual(['Recommended: Claude plan · Example plan covers it and Glint lists it, and Medium is this model’s best effort on balance.',
       'Not recommended: no subscription covers this route. Check the plan in Usage & costs before using it.',
-      'You can use it: Claude plan · Example plan covers it and Glint lists it. Medium does better on balance, 74 against 53.']);
+      'You can use it: Claude plan · Example plan covers it and Glint lists it. Medium does better on balance, 74.0 against 53.0.']);
   });
 
   it('AC1 a route says what it runs with, its limits, its prices in pounds and where each comes from', async () => {

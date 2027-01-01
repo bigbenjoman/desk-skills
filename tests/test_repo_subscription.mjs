@@ -415,9 +415,8 @@ t('DS-1277 and the Go row is unused again', readFileSync(S2, 'utf8').includes('|
 const pinGo = sub(['set', 'ai-agents', 'coding', '6']);
 t('DS-1277 a Go subscription is accepted as a repo\'s coding pin', `${pinGo.code} ${JSON.parse(run(['subscription', '--json'], { ...ENV, DESK_CONFIG: aiCfg }).out).name}`, '0 gmail');
 
-// ---- a repo's coding pin while the Claude login it codes on is at a usage limit. #2 is the default,
-// acme__studia-web follows it, acme__late is pinned to #1; c4 is a second folder on c2's account.
-signedIn('c4', 'b@x.io');
+// ---- a repo's coding pin and the coding default while the Claude login in use is at a usage limit: a person
+// changes either. #2 is the default, acme__studia-web follows it, acme__late is pinned to #1.
 {
   const { noteLimit } = await import('../desk/bin/usage-probe.mjs');
   const full = (...names) => {
@@ -427,24 +426,13 @@ signedIn('c4', 'b@x.io');
   const base = readFileSync(S2, 'utf8');
   const web = (...args) => sub(['set', 'acme__studia-web', ...args]);
   const late = (...args) => sub(['set', 'acme__late', ...args]);
-  const refusedFor = (r, name, stays) => r.code !== 0 && readFileSync(S2, 'utf8') === base && r.err.startsWith(`desk-env subscription set: claude ${name} is at the weekly usage limit until `)
-    && r.err.endsWith(` UTC, and desk does not rotate Claude logins around a usage limit: it stays ${stays} until then`);
   const took = (r) => { const ok = `${r.code} ${readFileSync(S2, 'utf8') !== base}${r.code ? ` ${r.err}` : ''}`; writeFileSync(S2, base); return ok; };
   full('c2');
-  t('with the default at its limit, a coding pin to another Claude account by number is refused', refusedFor(web('coding', '3'), 'c2', 'the default'), true);
-  t('and by email', refusedFor(web('c@x.io'), 'c2', 'the default'), true);
-  t('a reviews pin to another Claude account is allowed', took(web('reviews', '3')), '0 true');
-  t('a coding pin to Codex is allowed', took(web('coding', '4')), '0 true');
-  t('and to OpenCode Go', took(web('coding', '6')), '0 true');
-  t('and to the limited login itself, which moves nothing', took(web('coding', '2')), '0 true');
-  writeFileSync(S2, base.replace('| `claude` | `c3` | `~/.claude-logins/c3` | `c@x.io` |', '| `claude` | `c4` | `~/.claude-logins/c4` | `b@x.io` |'));
-  t('and to another folder on the same account', took(web('coding', '3')), '0 true');
-  t('a repo pinned to a login with room moves onto the limited default as before', took(late('coding', 'default')), '0 true');
+  t('with the default at its limit, a repo is pinned to another Claude account by number and by email', [took(web('coding', '3')), took(web('c@x.io'))].join(), '0 true,0 true');
+  t('and another Claude login is made the coding default', took(sub(['default', 'coding', '3'])), '0 true');
+  t('and the Claude default, by logins default', took(run(['logins', 'default', 'claude', 'c3'], ENV)), '0 true');
   full('c1');
-  t('with a repo\'s pinned login at its limit, unpinning it to the Claude default is refused', refusedFor(late('coding', 'default'), 'c1', 'acme__late\'s coding pin'), true);
-  t('and in the email form', refusedFor(late('default'), 'c1', 'acme__late\'s coding pin'), true);
-  t('and a pin to a third account by email', refusedFor(late('c@x.io'), 'c1', 'acme__late\'s coding pin'), true);
-  t('a repo on another login is free to move', took(web('coding', '3')), '0 true');
+  t('with a repo\'s pinned login at its limit, it goes back to the default or to a third account', [took(late('coding', 'default')), took(late('default')), took(late('c@x.io'))].join(), '0 true,0 true,0 true');
   full();
   t('with no limit, the pin moves as before', [took(web('coding', '3')), took(web('c@x.io')), took(late('coding', 'default')), took(late('default'))].join(), '0 true,0 true,0 true,0 true');
 }

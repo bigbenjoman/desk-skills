@@ -41,7 +41,8 @@ entry, park naming the call.
 
 **A host step desk has a handler for** (§4 Host actions, `desk-env list host-actions`) parks
 alike: `AUTOPILOT_PARK: host action <id> {"<param>": "<value>"}`. Desk's handler, not your
-branch, runs if each parameter passes its schema and returns `host-<id>-<head>.json`. Model
+branch, runs if each parameter passes its schema and returns `host-<id>-<head>.json`. Write nothing
+beside it but `Not reached: …`: with other words there, nothing runs. Model
 fixtures: `references/gateway-broker.md`.
 
 **Before you park for a person to build an image from your branch** (a Flows or Grader image),
