@@ -11,6 +11,7 @@ import { buildRecord } from '../check-build.mjs';
 import { seatWait } from '../codex-login.mjs';
 import { onUnlessOff } from '../config-schema.mjs';
 import { importOnly } from '../conflict-record.mjs';
+import { clipText } from '../cut-text.mjs';
 import { askCategoryIn } from '../decisions.mjs';
 import {
   WAITING_CLASSES,
@@ -97,7 +98,7 @@ export function conflictFiles(ctx, branch) {
 function gitSaid(text) {
   const lines = String(text ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
   const line = lines.find((l) => /^(?:fatal|error):/.test(l)) ?? lines.at(-1);
-  return line ? ` (${line.slice(0, 160)})` : '';
+  return line ? ` (${clipText(line, 160)})` : '';
 }
 // Why the pass's last read of `branch` named no conflicting file.
 const conflictUnreadWhy = (ctx, branch) => (branch ? ctx.CONFLICT_TREES?.get(branch)?.unread : 'the ticket records no branch') ?? 'no read of them was made';
