@@ -263,6 +263,11 @@ and stay out of the ranking while later ones are in force. It needs the usage te
 recorded with the scores you imported. `node ~/.claude/desk/bin/models-archive.mjs take` looks now, and
 names each model it left out and what to add to take it.
 
+The free list does not give what a general task costs or how long it takes. Save a reading of those by hand,
+in the format the top of `models-scores.mjs` gives, and run
+`node ~/.claude/desk/bin/models-scores.mjs refresh-general <reading.json> --date <YYYY-MM-DD> --owner <owner>`.
+The coding scores and the ranking never go by it, and the Models screen does not show it yet.
+
 A repo's pins live in the file's Repos table:
 `subscription list` (or `set`) moves a repo's config §3b Subscription pin there while the table has no
 row for it, a repo set up later included, and from then on that row alone decides it.

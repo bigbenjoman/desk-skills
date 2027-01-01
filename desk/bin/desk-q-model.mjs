@@ -218,6 +218,7 @@ import {
 } from './desk-q-cap.mjs';
 import {
   conflictRecord,
+  conflictSaid,
   conflictShown,
   conflictUnread,
   draftConflictGone,
@@ -5451,10 +5452,15 @@ export function reviewWaitSegs(w, pr) {
   return pr ? [[`#${pr}`, PR_SGR], [' · ', null], [text, WARN]] : [[text, WARN]];
 }
 
-// WHAT IT NEEDS in coloured runs. A held ticket says what it waits on (holdOf).
+// WHAT IT NEEDS in coloured runs. A ticket not done on its PR says that PR's conflict last (conflictSaid).
 export function needSegs(r, x, now = Date.now(), max = Infinity) {
+  if (x.pr) return prSegs(r, x.t, now, max);
+  const own = ticketSegs(r, x), said = conflictSaid(x.t);
+  return said ? [...own, [` · ${said}`, FAIL]] : own;
+}
+// The same for a row that is no PR's. A held ticket says what it waits on (holdOf).
+function ticketSegs(r, x) {
   const { t, k } = x;
-  if (x.pr) return prSegs(r, t, now, max);
   if (k === 'stuck') return [[outsideText(t), null]];
   // One with a question of its own needs the user for that, whatever it is held behind.
   if (heldAsks(t)) return [[`${t.open_questions} triage question(s) open: answer them`, null]];
@@ -6061,6 +6067,7 @@ function warningsOf(t, tr, lane) {
   if (extra.length) out.push(`Its branch changes ${extra.length} file${extra.length === 1 ? '' : 's'} outside its triaged scope: ${extra.join(', ')}.`);
   if (t.spec_check?.ok === false) out.push(`The last pass found its acceptance specs not done: ${(t.spec_check.problems ?? []).join('; ') || 'no detail recorded'}.`);
   if (t.spawn_failed) out.push('Its last worker did not start, so no worker ran.');
+  if (t.state !== 'done' && conflictSaid(t)) out.push(`${conflictSaid(t)}.`); // a done one's is in moveOf's text
   return out;
 }
 

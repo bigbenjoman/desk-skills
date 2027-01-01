@@ -102,14 +102,35 @@ t('DS-1799 fixReads gives fixCall the stale-base read', readsOf(readsCtx()).ctx.
 {
   const step = (trees, dry = false) => {
     const sets = [], sh = [], report = { failed: [] };
-    const ctx = { dry, main: T, DEFAULT_BRANCH: 'main', CONFLICT_TREES: new Map(trees), shOut: (cmd, args) => { sh.push([cmd, ...args].join(' ')); return { ok: false, out: '' }; } };
+    const ctx = { dry, main: T, DEFAULT_BRANCH: 'main', CONFLICT_TREES: new Map(trees), shOut: (cmd, args) => { sh.push([cmd, ...args].join(' ')); return { ok: false, out: "fatal: couldn't find remote ref task/K-2\nand more" }; } };
     const own = ticket({ fix_tries: [{ try: 1, head: 'c'.repeat(40), kind: 'conflict' }], pr_status: { pr: 702, state: 'OPEN', head: HEAD, branch: 'task/K-2', mergeable: 'CONFLICTING', mergeState: 'DIRTY' } });
     runSteps(conflictNowStep(ctx, { queue: () => ({ tickets: { 'K-2': own } }), handlers: { set: (a) => sets.push(a.fields) }, report }));
     return [sets, sh.length, report.failed];
   };
   t('DS-2087 a branch already read this pass is not read again', j(step([['task/K-2', { tree: 'x', files: ['src/b.ts'] }]])), j([[[`conflict_now=${j({ pr: 702, head: HEAD, files: ['src/b.ts'] })}`]], 0, []]));
-  t('DS-2087 one no step read is read from git, and a failed read records nothing', j(step([])), j([[], 1, []]));
+  const GONE = "git could not fetch its branch and main (fatal: couldn't find remote ref task/K-2)";
+  t('one no step read is read from git, and a failed read records git\'s reason', j(step([])), j([[[`conflict_now=${j({ pr: 702, head: HEAD, files: [], unread: GONE })}`]], 1, []]));
   t('DS-2087 a dry run records nothing', j(step([['task/K-2', { tree: 'x', files: ['src/b.ts'] }]], true)), j([[], 0, []]));
+}
+
+// Every conflict try saves the files it is for as it is sent, or why none are named: its ticket is requeued,
+// so the conflicting files step, which reads done tickets, passes it by.
+{
+  const sent = (more, trees = [], own = {}) => {
+    const { ctx, log } = fakeCtx();
+    ctx.CONFLICT_TREES = new Map(trees);
+    applyFix(ctx, ticket(own), 702, HEAD, { call: 'requeue', fix: { kind: 'conflict', try: 1, of: 2, pr: 702, head: HEAD, what: 'conflicts with main', base: 'main', files: null, ...more } });
+    return log.q.flat().filter((x) => /^conflict_now=/.test(x)).map((x) => JSON.parse(x.slice('conflict_now='.length)));
+  };
+  const now = (files, unread) => [{ pr: 702, head: HEAD, files, ...(unread ? { unread } : {}) }];
+  t('a conflict try saves its files', j(sent({ files: ['src/a.ts'] })), j(now(['src/a.ts'])));
+  t('one whose files could not be read saves why', j(sent({}, [['task/K-2', { unread: 'git could not fetch it' }]])), j(now([], 'git could not fetch it')));
+  t('one sent with no read made says so', j(sent({})), j(now([], 'no read of them was made')));
+  t('a merged-tree check\'s try says no file conflicts', j(sent({ check: { command: 'x', output: 'y' } })), j(now([], 'it fails §4 Merged-tree check with no file in conflict')));
+  const kept = (head) => ({ conflict_now: { pr: 702, head, files: ['src/a.ts'] } }), GONE = [['task/K-2', { unread: 'git could not fetch it' }]];
+  t('one whose files could not be read keeps the list saved at its head, and not an older head\'s', j([sent({}, GONE, kept(HEAD)), sent({}, GONE, kept('c'.repeat(40)))]), j([now(['src/a.ts']), now([], 'git could not fetch it')]));
+  t('a merged-tree check\'s try gives its own reason over a saved list', j(sent({ check: { command: 'x', output: 'y' } }, [], kept(HEAD))), j(now([], 'it fails §4 Merged-tree check with no file in conflict')));
+  t('a try of another kind saves none', j(sent({ kind: 'checks' })), '[]');
 }
 
 // Which of a branch's conflicting files conflict on import lines only, read from its merged tree.
