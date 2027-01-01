@@ -1508,9 +1508,7 @@ try {
       }
       if (is('default') && rest.length === 2) {
         const [tool, who] = rest;
-        // The Claude default at a usage limit stays the default until it resets.
-        const { loginLimit } = await import('./usage-probe.mjs');
-        const r = L.setDefault(subs, { tool, who, limitOf: (login) => loginLimit({ login }) });
+        const r = L.setDefault(subs, { tool, who });
         console.log(writeWithBackup(path, r.text));
         console.log(`${tool} ${r.login.name}: default${r.was ? `; ${r.was.name}: unused` : ''}`);
         break;
@@ -1610,8 +1608,7 @@ try {
         const why = target && L.takeRefusal(target, role);
         if (why) throw nothing(why);
         const now = migratedSubs(L, read, path);
-        const { loginLimit } = await import('./usage-probe.mjs');
-        const r = said(() => L.setRepoPin(now, { slug, role, pin: target && L.pinOf(target), limitOf: (login) => loginLimit({ login }) }));
+        const r = said(() => L.setRepoPin(now, { slug, role, pin: target && L.pinOf(target) }));
         console.log(writeWithBackup(path, r.text));
         console.log(`${slug}: ${role} ${target ? `pinned to ${L.subLabel(target)}` : 'follows the default'}${r.was ? ` (was ${L.pinWord(r.was)})` : ''}`);
         if (role === 'coding') for (const l of untrustedLines(untrustedByLogin(L, L.readSubscriptions(path), { only: slug }))) console.log(l);
@@ -1623,9 +1620,7 @@ try {
         const target = said(() => L.subscriptionAt(read, rest[1]));
         const why = L.takeRefusal(target, role);
         if (why) throw nothing(why);
-        // The Claude default at a usage limit stays the default until it resets.
-        const { loginLimit } = await import('./usage-probe.mjs');
-        const r = said(() => (role === 'coding' ? L.setCodingDefault(read, target, { limitOf: (login) => loginLimit({ login }) }) : L.setReviewsDefault(read, target)));
+        const r = said(() => (role === 'coding' ? L.setCodingDefault(read, target) : L.setReviewsDefault(read, target)));
         console.log(writeWithBackup(path, r.text));
         const was = r.was && L.numbered(read).find((s) => s.tool === r.was.tool && s.dir === r.was.dir);
         console.log(`${role}: ${L.subLabel(target)} is the default${was ? `; ${L.subLabel(was)} no longer is` : ''}`);

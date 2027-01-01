@@ -134,6 +134,8 @@ t('two accounts on one pool are refused', codes(base(), { subs: parseSubscriptio
 t('a limit on a model the snapshot does not hold is an orphan', codes(change((s) => { Object.assign(s.windows[0], { model_ids: [id(999)], missing: {} }); })), ['orphan_reference']);
 const price = (value, unit) => codes(change((s) => { const o = s.observations[0]; Object.assign(o, { currency: 'USD', value, unit }); delete o.missing.currency; }));
 t('a price is a whole number of millionths', [price(300000, 'micro_per_mtok'), price(0.3, 'micro_per_mtok'), price(3, 'dollars')], [[], ['invalid_field'], ['invalid_field']]);
+const below = (metric) => codes(change((s) => { Object.assign(s.observations[0], { metric, value: -1 }); }));
+t('only a named general result may be below zero', ['general_evaluation.Quiz Hard', 'general_capability.Honesty', 'general_index', 'coding_index'].map(below), [[], [], ['invalid_field'], ['invalid_field']]);
 t('a subscription the file does not list is an orphan', codes(change((s) => { s.entitlements[3].subscription.name = 'gone'; })), ['orphan_reference']);
 // A Vercel Token Pass subscription is a kind like any other, its account its own row's and never the default
 // Claude login's (~/.claude.json).

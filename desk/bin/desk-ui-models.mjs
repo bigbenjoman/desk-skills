@@ -30,12 +30,11 @@
 //
 // The figures ranked are three observations of one model at one effort: `coding_index` in `points`,
 // `cost_per_task` in `micro` of its currency, `time_per_task` in `seconds`. An order weighs them by
-// ORDERS, cost and time on a log scale, each placed between the best and worst of the models the owner
-// can run, or of every model where those do not differ or none can be run. A model beyond them ranks by how far, and its score
-// is shown as 0 or 100. Only results measured alike (models-store.mjs unlike) and in one currency are ranked: an
-// independent benchmark's before a provider's own, then the newest observed. A model with a figure missing, or
-// measured otherwise, has no score and comes last. An estimate, or a figure whose source's rights have ended, is
-// evidence of its model alone: it is no measurement, in the ranks, a comparison or a verdict.
+// ORDERS, cost and time on a log scale, each placed between the best and worst of every result ranked, whoever can run
+// it, so no subscription moves a score. Only results measured alike (models-store.mjs unlike) and in one currency are ranked: an
+// independent benchmark's before a provider's own, then the newest observed. A model with a figure its order weighs
+// missing, or measured otherwise, has no score and comes last. An estimate, or a figure whose source's rights have ended,
+// is evidence of its model alone: it is no measurement, in the ranks, a comparison or a verdict.
 // harness=any ranks results of every harness together, for an index that scores each model in one of its own:
 // each row still says which. A model measured at one effort in several keeps the one that does best in the order
 // asked for. `scores_read_at` is the day the newest set of scores ranked was read, never when it was imported.
@@ -90,9 +89,10 @@ const LIMIT = 100, MAX_LIMIT = 200, MAX_COMPARE = 4;
 const STALE_MS = 2 * 24 * 60 * 60 * 1000;
 // How long a price move is said beside its route: a month, as a plan or a budget is set by one.
 const REPRICED_MS = 30 * 24 * 60 * 60 * 1000;
-// Each order's weights, of 100.
+// Each order's weights, of 100. `plan` is the balance without the cost, which a flat fee does not charge.
 const ORDERS = {
   balance: { coding_index: 50, cost: 25, time: 25 },
+  plan: { coding_index: 67, cost: 0, time: 33 },
   quality: { coding_index: 80, cost: 10, time: 10 },
   cost: { coding_index: 30, cost: 60, time: 10 },
   speed: { coding_index: 30, cost: 10, time: 60 },
@@ -234,22 +234,21 @@ function basisOf(measuredRows, fields) {
   const basis = { ...top, fields };
   return { ...basis, currency: last(rows.filter((r) => alike(r, basis)), 'cost')?.currency ?? null };
 }
-// A cost or time of zero has no place on a log scale, so it ranks as missing.
-const rankable = (r, basis) => alike(r, basis) && r.coding_index != null && r.cost_micro > 0 && r.currency === basis.currency && r.time_s > 0;
+// A cost or time of zero has no place on a log scale, so it ranks as missing. A cost `order` does not weigh need not be there.
+const rankable = (r, basis, order) => alike(r, basis) && r.coding_index != null && r.time_s > 0 && (ORDERS[order]?.cost === 0 || (r.cost_micro > 0 && r.currency === basis.currency));
 
 // A row's place in each figure, more being better, and the least and most of each over `rows`.
 const PLACE = { coding_index: (r) => r.coding_index, cost: (r) => -Math.log(r.cost_micro), time: (r) => -Math.log(r.time_s) };
 const spansOf = (rows) => Object.fromEntries(Object.entries(PLACE).map(([k, f]) => [k, rows.reduce(([lo, hi], r) => [Math.min(lo, f(r)), Math.max(hi, f(r))], [Infinity, -Infinity])]));
 
-// score(row) in `order`, 0 to 100 for a row within `rows` and past either for one beyond them, which is what
-// ranks it; null where it cannot be told.
-function scorer(order, rows, basis) {
-  const spans = spansOf(rows);
+// score(row) in `order`, 0 to 100 among `rows`, which are every one `can` rank; null where it cannot be told.
+function scorer(order, rows, can) {
+  const spans = spansOf(rows), weighed = Object.entries(ORDERS[order]).filter(([, w]) => w > 0);
   const part = (k, r) => { const [lo, hi] = spans[k]; return hi > lo ? (PLACE[k](r) - lo) / (hi - lo) : 1; };
-  return (r) => (!rows.length || !rankable(r, basis) ? null : Object.entries(ORDERS[order]).reduce((n, [k, w]) => n + w * part(k, r), 0));
+  return (r) => (can(r) ? weighed.reduce((n, [k, w]) => n + w * part(k, r), 0) : null);
 }
-// What is shown of it. An effort carries both, as only the exact one still ranks two past the same end.
-const shown = (exact) => (exact == null ? null : Math.round(Math.max(0, Math.min(100, exact)) * 100) / 100);
+// What is shown of it. An effort carries both, as only the exact one still ranks two that round alike.
+const shown = (exact) => (exact == null ? null : Math.round(exact * 100) / 100);
 
 // ---- the catalogue -------------------------------------------------------------------------------------
 // Whether a route is on a subscription that covers it, whatever is left of its allowance now.
@@ -276,12 +275,12 @@ const figuresOf = (r) => ({ effort: r.effort, measured: true, harness: r.harness
   as_of: r.as_of, source: r.source });
 const UNMEASURED = { measured: false, harness: null, version: null, basis: null, coding_index: null, cost_micro: null, currency: null, cost_caveat: false, time_s: null, as_of: null, source: null };
 
-// One row for each effort a model was measured at, one like those ranked first and history last, then the best by `score`
-// where one is given, the most trusted and the fullest, and one for each effort only its routes have, which reads as not measured.
-function effortsOf(rows, routes, basis, score = () => null) {
+// One row for each effort a model was measured at, one like those ranked first and history last, then one that `can` be, the best
+// by `score` where one is given, the most trusted and the fullest, and one for each effort only its routes have, which reads as not measured.
+function effortsOf(rows, routes, basis, can, score = () => null) {
   const full = (r) => [r.coding_index, r.cost_micro, r.time_s].filter((v) => v != null).length;
   const best = [...Map.groupBy(rows, (r) => r.effort).values()].map((rs) => rs.sort((a, b) => alike(b, basis) - alike(a, basis) || a.history - b.history
-    || rankable(b, basis) - rankable(a, basis) || largest(score(a), score(b)) || TRUST.indexOf(a.basis) - TRUST.indexOf(b.basis) || full(b) - full(a) || byText(b.as_of, a.as_of) || byText(a.key, b.key))[0]);
+    || can(b) - can(a) || largest(score(a), score(b)) || TRUST.indexOf(a.basis) - TRUST.indexOf(b.basis) || full(b) - full(a) || byText(b.as_of, a.as_of) || byText(a.key, b.key))[0]);
   const have = new Set(best.map((r) => r.effort));
   const none = [...new Set(routes.map((r) => r.effort))].filter((e) => e !== null && !have.has(e));
   return { best, none: none.map((effort) => ({ effort, ...UNMEASURED })) };
@@ -342,24 +341,22 @@ const arenaItem = ({ row, creator }) => ({ id: `arena:${row.path}`, publisher: c
   coding_index: null, coding_source: null, arena: arenaScore(row), local: NO_RUN });
 
 // Every model of snapshot `s` with its routes and rows, and what `order` ranks a row by among them.
-//   -> { all: [{ m, routes, rows, line }], basis, over, scale, score }
+//   -> { all: [{ m, routes, rows, line }], basis, scale, can(row), score(row) }
 function ranker(s, { order, harness }, now) {
   const routesOf = Map.groupBy(s.routes, (r) => r.model_id), rowsOf = measured(s.observations, now);
   const basis = basisOf([...rowsOf.values()].flat(), harness ? ANY_HARNESS : undefined);
   const all = s.models.map((m) => ({ m, routes: routesOf.get(m.id) ?? [], rows: rowsOf.get(m.id) ?? [] })).map((x) => ({ ...x, line: modelLine(x.m, x.routes) }));
+  const can = (r) => rankable(r, basis, order);
   // With any harness the scale takes in every one a model was measured in, as which of them is best goes by it.
-  const rankedRows = (xs) => xs.flatMap((x) => (harness ? x.rows : effortsOf(x.rows, x.routes, basis).best)).filter((r) => rankable(r, basis));
-  const own = rankedRows(all.filter((x) => x.line.runnable));
-  const over = Object.values(spansOf(own)).every(([lo, hi]) => hi > lo) ? 'runnable' : 'all';
-  const scale = over === 'all' ? rankedRows(all) : own;
-  return { all, basis, over, scale, score: order ? scorer(order, scale, basis) : () => null };
+  const scale = all.flatMap((x) => (harness ? x.rows : effortsOf(x.rows, x.routes, basis, can).best)).filter(can);
+  return { all, basis, scale, can, score: order ? scorer(order, scale, can) : () => null };
 }
 
 // Every model of snapshot `s` the filters keep, in the order asked for, the local view with Arena's scores (arenaOf).
 //   -> { items, more }
 function catalogue(s, { order, view, harness, provider, weights, runnable, lifecycle }, now, arena = null) {
   if (view && order) throw new Refused(400, 'filter', 'The local view has an order of its own.');
-  const { all, basis, over, scale, score } = ranker(s, { order, harness }, now);
+  const { all, basis, scale, can, score } = ranker(s, { order, harness }, now);
   // Weights the snapshot knows nothing of are open where Arena names their licence.
   if (view) for (const { line } of all) { const row = arena.rowOf(line.id); if (line.weights === 'unknown' && row && isOpen(row)) Object.assign(line, { weights: 'open', weight_licence: row.licence }); }
   const standard = new Set(s.aliases.filter((a) => a.name === DEFAULT_MODEL && past(a.from, now) && !past(a.to, now)).map((a) => a.model_id));
@@ -380,16 +377,16 @@ function catalogue(s, { order, view, harness, provider, weights, runnable, lifec
   }
 
   const items = kept.map(({ routes, rows, line }) => {
-    const { best, none } = effortsOf(rows, routes, basis, harness && score);
+    const { best, none } = effortsOf(rows, routes, basis, can, harness && score);
     const scored = best.map((r) => ({ exact: score(r), r })).sort((a, b) => largest(a.exact, b.exact) || byEffort(a.r, b.r));
     const efforts = [...scored.map(({ exact, r }) => ({ ...figuresOf(r), ...(order ? { score: shown(exact), exact } : {}) })), ...none.sort(byEffort).map((e) => ({ ...e, ...(order ? { score: null, exact: null } : {}) }))];
     return { exact: scored[0]?.exact ?? null, item: { ...line, desk_default: standard.has(line.id) ? E.DEFAULT_EFFORT : null, ...(order ? { best_effort: scored[0]?.exact == null ? null : scored[0].r.effort } : {}), efforts, routes: routes.map((r) => routeLine(r, now)) } };
   });
   items.sort((a, b) => (order ? largest(a.exact, b.exact) || largest(a.item.efforts[0]?.coding_index, b.item.efforts[0]?.coding_index) : 0) || byName(a.item, b.item));
-  const used = scale.length ? [...scale, ...kept.flatMap((x) => x.rows.filter((r) => rankable(r, basis)))] : [];
+  const used = scale.length ? [...scale, ...kept.flatMap((x) => x.rows.filter(can))] : [];
   return {
     items: items.map(({ exact, item }, i) => (order ? { ...item, rank: exact == null ? null : i + 1 } : item)),
-    more: order ? { ranking: { order, weights: ORDERS[order], log_scale: ['cost', 'time'], over, version: basis?.version ?? null, basis: basis?.basis ?? null, harness: harness ? null : basis?.harness ?? null, currency: basis?.currency ?? null,
+    more: order ? { ranking: { order, weights: ORDERS[order], log_scale: ['cost', 'time'].filter((k) => ORDERS[order][k] > 0), version: basis?.version ?? null, basis: basis?.basis ?? null, harness: harness ? null : basis?.harness ?? null, currency: basis?.currency ?? null,
       scores_read_at: newest(used.map((r) => r.dates.index)), sources: [...new Set(used.map((r) => r.source.site))].sort(byText) }, fx: FX } : {},
   };
 }
@@ -456,7 +453,7 @@ function exampleCost(routes, feeds, now) {
 // effort, and a model with what the catalogue shows. `differs` names what keeps their figures from being compared,
 // and then nothing ranks them.
 function compared(s, ids, params, feeds, now) {
-  const { all, basis, score } = ranker(s, params, now), found = [];
+  const { all, basis, can, score } = ranker(s, params, now), found = [];
   const modelOf = new Map(all.map((x) => [x.m.id, x]));
   const items = ids.map((id) => {
     const v = variantOf(id), r = v ? null : s.routes.find((x) => x.id === id);
@@ -465,7 +462,7 @@ function compared(s, ids, params, feeds, now) {
     const { effort } = v ?? r;
     const rows = x.rows.filter((row) => row.effort === effort);
     const own = rows.filter((row) => row.route_id === id);
-    const got = effortsOf(v ? rows : own.length ? own : rows.filter((row) => row.route_id === null), [], basis, params.harness && score).best[0];
+    const got = effortsOf(v ? rows : own.length ? own : rows.filter((row) => row.route_id === null), [], basis, can, params.harness && score).best[0];
     if (got) found.push(got);
     return { ...(v ? { id, effort, routes: x.routes.map((row) => routeLine(row, now)), example: exampleCost(x.routes, feeds, now) } : routeFull(r, now)),
       model: { id: x.m.id, publisher: x.m.publisher, release: x.m.release, weights: x.m.weights, runnable: x.line.runnable, prohibited: x.line.prohibited }, figures: got ? figuresOf(got) : { effort, ...UNMEASURED } };

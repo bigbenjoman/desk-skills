@@ -270,10 +270,10 @@ re-running a ticket from scratch.
   worker paused on the repo's own login goes to OpenCode Go or another endpoint provider, through the
   fallback order below. The
   `paused-login-move` machine row is ignored.
-- **The Claude default does not change while it is at a usage limit.** `desk-env logins default
-  claude <name>` and `desk-env subscription default coding <n>` (and desk-q's and the Desk app's
-  same writes) refuse to make another Claude login the default while the current one's noted limit
-  or newest reading at 100% has a reset still ahead. Once the limit lifts, the change goes through.
+- **A person can change the Claude default at any time**, the current one at a usage limit included:
+  `desk-env logins default claude <name>`, `desk-env subscription default coding <n>`, a repo's
+  coding pin, and desk-q's and the Desk app's same writes. New work starts on the new login; a worker
+  already paused stays on its own, as above. Never change it yourself because a login is at its limit.
 - **At a real Claude limit, new coding work can move to another vendor.** With `desk-env subscription
   fallback` on, a repo coding on the Claude default walks its order (`desk/bin/pass/limit-chain.mjs`) while a
   limit holds its login: the first vendor usable (OpenCode Go's first row not off, with a model the

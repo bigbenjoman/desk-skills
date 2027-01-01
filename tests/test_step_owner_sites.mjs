@@ -172,6 +172,7 @@ const WORDS = {
   'pass/causes.mjs': [['yoursText = ', HERE], ['(yours: its cause', HERE], ['a pass report line was said with the cause', HERE]],
   'pass/check-claims.mjs': [['${c.item} is yours again: ', ENDED], ["'are'} yours again: ", ENDED]],
   'pass/follow-fixes.mjs': [['desk: a check that failed after its merge goes to a worker as a Bug', WORKER]],
+  'pass/host-actions-run.mjs': [['const LEAD = ', 'a pattern a worker\'s park is read with, which nothing shows']],
   'pass/promotion-pr.mjs': [['no merge driver merges it', BATCH_PR]],
   'pass/reconcile.mjs': [['|yours`, key: t.key', 'an id, which nothing shows']],
   'pass/report.mjs': [['WAITING ON YOU:', TOTAL], ['waiting, nothing for you to do', TOTAL], ['item(s) need you', TOTAL], ["const urgent = id !== 'epic'", BATCH_PR], ['NOTIFY: nothing needs you', TOTAL], ['to archive its cloud PR', MACHINE]],
