@@ -30,18 +30,21 @@ import { readdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
+import { keyPattern } from './batch-state.mjs';
 import { stateFolders } from './batches.mjs';
-import { FINDER_SEATS, MIN_PAIRS, SEVERE, git as gitIn, ownPrs, roleOf } from './finder-eval.mjs';
+import { FINDER_SEATS, MIN_PAIRS, git as gitIn, ownPrs, roleOf } from './finder-eval.mjs';
 import { keptResults } from './findings-backfill.mjs';
 import { roundRows } from './findings.mjs';
-import { firstAt } from './fix-tries.mjs';
+import { firstAt, reviewFindings } from './fix-tries.mjs';
 import { loginIn } from './gate.mjs';
 import { readLogFile } from './harvest.mjs';
 import { readMisses } from './review-misses.mjs';
+import { verdictModule } from './review-verdict.mjs';
 import { seatUsage } from './seat-usage.mjs';
 import { parseVerdict } from './undraft.mjs';
 import { workerLogs } from './worker-cost.mjs';
 
+const { raisedBugs, reviewerOf } = verdictModule;
 const USAGE = 'usage: finder-set.mjs --out <file.json> [--prs <n>]';
 const PASS_RULE = { min_recall: 0.8, max_false_positive_share: 0.2 };
 const NO_REVIEWER = 'its review does not say which reviewer raised it';
@@ -82,32 +85,36 @@ function placeOf(text, head, git) {
   return blob.status === 0 && line >= 1 && line <= blob.stdout.replace(/\n$/, '').split('\n').length ? { file, line } : null;
 }
 
-// The confirmed P0s and P1s of one round's results file, a merged duplicate with the finding it merged into.
+// The P0s and P1s of one round's results file its refuter did not reject (verdict.mjs raisedBugs).
 // `modelOf(role)` is the model a Claude seat ran on where the file does not say, or null.
-//   -> [{ severity, where, title, by: [{ reviewer, model }] }], `model` null where neither says
+//   -> [{ severity, where, title, confirmed, by: [{ reviewer, model }] }], `model` null where neither says
 function bugsOf({ seats, findings }, modelOf) {
-  const byId = new Map(findings.filter((f) => f?.id != null).map((f) => [String(f.id), f]));
-  const root = (f) => (f.result === 'DUPLICATE' ? byId.get(String(f.duplicate_of)) : f);
   const finder = (role) => {
     const seat = (Array.isArray(seats) ? seats : []).find((s) => s?.role === role);
     if (!seat) return [];
-    const model = seat.model ?? (seat.vendor === 'claude' ? modelOf(role) : seat.vendor ?? null);
-    // A reviewer that ran on both models is two seats, `<role>-opus` and `<role>-sonnet`.
-    return [{ reviewer: role.replace(/-(?:opus|sonnet)$/, ''), model }];
+    return [{ reviewer: reviewerOf(role), model: seat.model ?? (seat.vendor === 'claude' ? modelOf(role) : seat.vendor ?? null) }];
   };
-  const raised = new Map();
-  for (const f of findings) if (SEVERE.includes(f?.severity) && root(f)?.result === 'CONFIRMED') raised.set(root(f), [...(raised.get(root(f)) ?? []), f]);
-  return [...raised].map(([merged, as]) => {
-    const { severity, where, title } = as.includes(merged) ? merged : as[0];
-    return { severity, where: String(where ?? ''), title: String(title ?? '').replace(/\s+/g, ' ').trim(), by: as.flatMap((f) => finder(String(f.seat ?? ''))) };
-  });
+  return raisedBugs(findings).filter((b) => b.result !== 'REJECTED').map(({ finding: { where, title }, severity, result, by }) => (
+    { severity, where: String(where ?? ''), title: tidy(title ?? ''), confirmed: result === 'CONFIRMED', by: by.flatMap((f) => finder(String(f.seat ?? ''))) }));
 }
 
-// Whether PR `p`'s branch holds ticket `key`, whole: DS-21 is not in feat/DS-2147-x.
-const isOf = (key) => (p) => String(p.headRefName ?? '').split(key).some((after, i) => i > 0 && !/^[A-Za-z0-9]/.test(after));
+const tidy = (s) => String(s).replace(/\s+/g, ' ').trim();
+
+// What the reviews posted at one commit (`bodies`) say of the `severity` finding at `where`, without its severity,
+// place and markup; '' where they say nothing, or list more than one there.
+function claimOf(bodies, severity, where) {
+  const at = firstAt(where);
+  const claims = bodies.map((body) => reviewFindings(body, [severity]).filter((f) => firstAt(f.text) === at)).find((l) => l.length) ?? [];
+  if (!at || claims.length !== 1) return '';
+  const [{ text, claim }] = claims, bare = (s) => tidy(s.replace(/^(?:-\d+)?`?[\s*:·—-]*/, '').replace(/\*\*/g, ''));
+  return bare(text.slice(text.indexOf(at) + at.length)) || bare(claim ?? ''); // cut-ok: the text after its place
+}
+
+// Whether PR `p`'s branch names ticket `key`.
+const isOf = (key) => { const named = new RegExp(keyPattern(key)); return (p) => named.test(p.headRefName ?? ''); };
 
 // Every review round kept in `states` for a ticket with a PR in `prs`, oldest first within a ticket.
-//   -> [{ key, run, sha, pr, bugs, open }], `pr` the one the round named, `open` whether it left a P0 or P1 standing
+//   -> [{ key, run, sha, pr, bugs }], `pr` the one the round named, `bugs` the P0s and P1s it left standing
 function keptRounds(states, prs) {
   const rounds = states.flatMap((state) => {
     let keys = [];
@@ -126,7 +133,7 @@ function keptRounds(states, prs) {
           const run = name.replace(/-(?:accepted|relisted)$/, '');
           const row = rows.find((l) => l.review_run === run);
           const modelOf = (role) => row?.seats?.find((s) => s.role === role)?.model ?? logged(run, role);
-          return { key, run, sha: r.sha, pr: row?.fingerprint?.inputs.pr ?? null, bugs: bugsOf(r, modelOf), open: r.findings.some((f) => SEVERE.includes(f?.severity) && f.result !== 'REJECTED') };
+          return { key, run, sha: r.sha, pr: row?.fingerprint?.inputs.pr ?? null, bugs: bugsOf(r, modelOf) };
         });
     });
   });
@@ -150,17 +157,22 @@ const entry = (p, commits, known, more = {}) => ({ id: `pr-${p.number}`, pr: p.n
 const severe = (v) => Number(v.p0) + Number(v.p1);
 
 // PR `p`'s entries from its `rounds`, one a round with a bug that can be listed; `leave(bugs, why)` is told of
-// the rest. The first is `pr-<n>`, and each later one adds its round's id.
-function entriesOf(p, rounds, git, leave) {
+// the rest. The first is `pr-<n>`, and each later one adds its round's id. `posted` are its reviews, { verdict, body }.
+function entriesOf(p, rounds, posted, git, leave) {
   const entries = [];
   for (const r of rounds.filter((x) => x.bugs.length)) {
     let at;
     try { at = commitsOf(p, r.sha, git); } catch (e) { leave(r.bugs.length, e.message); continue; }
     const known = [];
-    for (const { severity, where, title, by } of r.bugs) {
+    for (const bug of r.bugs) {
+      const { severity, where, confirmed, by } = bug;
       const found_by = by.filter((f, i) => f.model && by.findIndex((x) => x.reviewer === f.reviewer && x.model === f.model) === i);
       const place = placeOf(where, at.head, git);
-      if (!found_by.length) leave(1, by.length ? NO_MODEL : NO_REVIEWER);
+      // A results file need not title a finding; the review posted from it says what it is.
+      const alone = r.bugs.filter((b) => b.severity === severity && b.where === where).length === 1;
+      const title = bug.title || (alone ? claimOf(posted.filter((x) => x.verdict.sha === r.sha).map((x) => x.body), severity, where) : '');
+      if (!confirmed) leave(1, 'its review left it unrefuted');
+      else if (!found_by.length) leave(1, by.length ? NO_MODEL : NO_REVIEWER);
       else if (!place) leave(1, `its review's finding at ${where || 'no place'} is at no line of ${at.head}`);
       else if (!title) leave(1, `its review does not say what its finding at ${where} is`);
       else known.push({ id: `k${known.length + 1}`, severity, ...place, title, found_by });
@@ -177,18 +189,23 @@ function buildSet(prs, misses, rounds, { git, logins }) {
   const flagged = [], candidates = [], clean = [], missed = [], leftOut = [];
   const missing = misses.filter((e) => e.misses?.length);
   const tried = (list, pr, make) => { try { list.push(make()); return null; } catch (e) { return { pr, why: e.message }; } };
-  const roundsOf = Map.groupBy(rounds, (r) => prOf(r, prs, git)?.number);
+  const roundsOf = Map.groupBy(rounds.filter((r) => r.bugs.length), (r) => prOf(r, prs, git)?.number);
+  // A round that named no PR, of a ticket with several, may be any of theirs.
+  const unplaced = (roundsOf.get(undefined) ?? []).filter((r) => r.pr == null);
   for (const p of prs) {
-    const mine = roundsOf.get(p.number) ?? [];
-    const verdicts = p.reviews.filter((r) => loginIn(r.author?.login, logins)).map((r) => parseVerdict(r.body)).filter(Boolean);
+    const mine = roundsOf.get(p.number) ?? [], maybe = unplaced.filter((r) => isOf(r.key)(p));
+    const posted = p.reviews.filter((r) => loginIn(r.author?.login, logins)).map((r) => ({ verdict: parseVerdict(r.body), body: r.body })).filter((r) => r.verdict);
+    const verdicts = posted.map((r) => r.verdict);
     const found = verdicts.filter((v) => severe(v) > 0);
     const done = verdicts.find((v) => v.partial === '0' && v.unrefuted === '0');
-    if (!found.length && !mine.some((r) => r.open)) { if (done && !missing.some((e) => Number(e.pr) === p.number)) candidates.push([p, done]); continue; }
+    if (!found.length && !mine.length && !maybe.length) { if (done && !missing.some((e) => Number(e.pr) === p.number)) candidates.push([p, done]); continue; }
     const left = new Map();
     const leave = (bugs, why) => left.set(why, (left.get(why) ?? 0) + bugs);
-    flagged.push(...entriesOf(p, mine, git, leave));
+    flagged.push(...entriesOf(p, mine, posted, git, leave));
+    // Counted once, under the newest of the ticket's PRs.
+    for (const r of maybe) if (prs.find(isOf(r.key)) === p) leave(r.bugs.length, `${r.key} has several merged PRs, and its review's commit ${r.sha} is not in exactly one of them`);
     // A posted review whose round was not kept, once however often it was posted.
-    const unkept = Map.groupBy(found.filter((v) => !mine.some((r) => r.sha === v.sha && r.bugs.length)), (v) => v.sha);
+    const unkept = Map.groupBy(found.filter((v) => !mine.some((r) => r.sha === v.sha)), (v) => v.sha);
     for (const posts of unkept.values()) leave(Math.max(...posts.map(severe)), NO_REVIEWER);
     for (const [why, bugs] of left) leftOut.push({ pr: p.number, bugs, why });
   }
@@ -226,6 +243,7 @@ const render = ({ prs, leftOut }, seed) => {
 
 function main(argv) {
   const o = parseArgs(argv);
+  if (!raisedBugs) throw new Error('desk-review\'s verdict.mjs, which reads a round\'s findings, is missing or out of date: run /desk-update');
   const repo = E.ghRepo(), logins = E.verdictLogins();
   if (!logins) throw new Error('config §1 GitHub handle is not set, so no review can be told to be desk\'s');
   const r = spawnSync('gh', ['pr', 'list', '--repo', repo, '--state', 'merged', '--limit', o.prs, '--json', 'number,title,body,headRefName,mergeCommit,reviews'], { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 });

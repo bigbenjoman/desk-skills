@@ -163,7 +163,8 @@ export function parseArgs(argv) {
   for (const [flag, v] of [['--max-budget-usd', o.budget], ['--total-budget-usd', o.total], ...(o.pairUsd == null ? [] : [['--pair-usd', o.pairUsd]])]) {
     if (!USD.test(v) || !(Number(v) > 0)) throw new Error(`${flag} must be a positive number of USD, not ${v}`);
   }
-  if (Number(o.budget) > Number(o.total)) throw new Error(`--total-budget-usd ${o.total} cannot fit one run at --max-budget-usd ${o.budget}`);
+  // A model comparison's cap is checked with the least it could cost (verdictFault).
+  if (o.compare !== MODELS && Number(o.budget) > Number(o.total)) throw new Error(`--total-budget-usd ${o.total} cannot fit one run at --max-budget-usd ${o.budget}`);
   if (!o.eval) throw new Error(`--eval is required\n${USAGE}`);
   if (!o.repo) throw new Error(`--repo is required\n${USAGE}`);
   if (!o.seats.length) throw new Error(`at least one --seat is required\n${USAGE}`);
@@ -178,7 +179,7 @@ export function parseArgs(argv) {
   if (o.compare) {
     const other = seats.find((s) => s.kind !== 'claude');
     if (other) throw new Error(`${o.compare} takes Claude seats alone, not ${other.label}`);
-    if (2 * Number(o.budget) > Number(o.total)) throw new Error(`--total-budget-usd ${o.total} cannot fit one pair: ${o.compare} runs each seat twice at up to --max-budget-usd ${o.budget}`);
+    if (o.compare !== MODELS && 2 * Number(o.budget) > Number(o.total)) throw new Error(`--total-budget-usd ${o.total} cannot fit one pair: ${o.compare} runs each seat twice at up to --max-budget-usd ${o.budget}`);
   }
   return { ...o, seats: o.compare ? seats.flatMap((s) => [s, COMPARE[o.compare](s)]) : seats, timeout: Number(o.timeout), sample: o.sample == null ? null : Number(o.sample) };
 }
@@ -267,12 +268,12 @@ export function pickOwn(prs, names, seed, sample = null) {
 }
 
 // What a finished pair of `seat` cost in a comparison's results.json, or null where it holds none. The refuter's
-// share is left out where this run's refuter, Codex, is not metered; where that run's was Codex it is unknown, and
-// the figure is the two reviewer runs' alone.
+// share is left out where this run's refuter, Codex, is not metered. Where this run's is, a run Codex refuted
+// gives no cost: its refuter's is not recorded.
 function pairCostIn(data, seat, byCodex) {
   const m = data?.compare === MODELS && Array.isArray(data.models) ? data.models.find((x) => x?.seat === seat) : null;
-  if (!(m?.pairs > 0)) return null;
-  const usd = [m.opus, m.sonnet].reduce((n, s) => n + Number(s?.cost) + (byCodex ? 0 : Number(s?.refuterCost ?? 0)), 0) / m.pairs;
+  if (!(m?.pairs > 0) || (!byCodex && [m.opus, m.sonnet].some((s) => s?.refuterCost == null))) return null;
+  const usd = [m.opus, m.sonnet].reduce((n, s) => n + Number(s?.cost) + (byCodex ? 0 : Number(s.refuterCost)), 0) / m.pairs;
   return usd > 0 && Number.isFinite(usd) ? usd : null;
 }
 
@@ -301,7 +302,7 @@ function verdictFault(names, prs, held, { repo, byCodex, budget, total, lastRun,
   if (short.length) return short.join('; ');
   const costs = names.map((name) => ({ name, ...(lastPairCost(name, { lastRun, repo, byCodex }) ?? (pairUsd == null ? { usd: null } : { usd: Number(pairUsd), from: 'the --pair-usd estimate' })) }));
   const unknown = costs.filter((c) => c.usd == null).map((c) => c.name);
-  if (unknown.length) return `the cost of a pair is unknown for ${unknown.join(' and ')}, as no comparison of it is recorded: give an estimate with --pair-usd <usd>, or a past run's file with --last-run <results.json>`;
+  if (unknown.length) return `the cost of a pair is unknown for ${unknown.join(' and ')}, as no recorded comparison of it gives one${byCodex ? '' : ' with a Claude refuter'}: give an estimate with --pair-usd <usd>, or a past run's file with --last-run <results.json>`;
   const least = costs.reduce((n, c) => n + MIN_PAIRS * c.usd, 0);
   // The last pair starts only while both its runs fit at their cap, and its refuter's call only while one more does.
   const cap = least + Math.max(budget, 2 * budget - Math.min(...costs.map((c) => c.usd)));

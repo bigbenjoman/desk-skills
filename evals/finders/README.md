@@ -54,9 +54,11 @@ Each P0 or P1 a round's refuter confirmed is listed under every reviewer that ra
 that round reviewed. Its model comes from the round's results file, else the findings log, else the
 worker's log. As many PRs on which no review found a P0 or P1 are taken as clean.
 
-A bug is left out where its commit is not in the checkout, its line is not in that commit, or it is not
-described; its PR is named with why in the output and in the file's `left_out`. So is one whose review
-does not say which reviewer raised it, or on which model, and those are counted in `left_out_bugs`. A
+A bug is left out where no refuter answered for it, its commit is not in the checkout, its line is not in
+that commit, or neither the round nor the review posted from it describes it. So is one of a ticket with
+several merged PRs whose commit is not in exactly one of them. Its PR is named with why in the output and in
+the file's `left_out`. A bug whose review does not say which reviewer raised it, or on which model, is left
+out the same way, and those are counted in `left_out_bugs`. A
 posted review whose round was not kept never says. `known` is what desk confirmed at the time, not every
 bug there was. The pass rule written is the example above. The output ends with how many PRs hold a bug
 each reviewer found on Opus.
@@ -101,8 +103,8 @@ It stops before any model runs, saying why, unless it can reach a verdict:
 - **Enough PRs.** Each reviewer needs 20 PRs holding a bug it found on Opus, with their commits in the
   checkout. It says how many more are needed.
 - **A known cost.** What a pair last cost is read from the results file `--last-run` names, else from the
-  newest one recorded for that reviewer with `levers.mjs replay` (below). With neither, give an estimate
-  with `--pair-usd <usd>`.
+  newest one recorded for that reviewer with `levers.mjs replay` (below). A run Codex refuted gives no cost
+  for one Claude refutes, as it holds no refuter's cost. With none, give an estimate with `--pair-usd <usd>`.
 - **A large enough cap.** `--total-budget-usd` must fit 20 pairs of each reviewer at that cost. It says the
   least they could cost, and the cap to give. Those pairs run first, then the reviewer's other PRs, then
   the clean ones.
