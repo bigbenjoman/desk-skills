@@ -1,37 +1,51 @@
 #!/usr/bin/env node
-// Builds a finder eval file (finder-eval.mjs, evals/finders/README.md) from this repo's merged PRs and the
-// reviews desk posted on them.
+// Builds a finder eval file (finder-eval.mjs, evals/finders/README.md) from this repo's merged PRs, the
+// reviews desk posted on them and the review rounds desk kept.
 //
 //   node finder-set.mjs --out <evals/finders/x.json> [--prs <n>]     (default: the 200 newest merged PRs)
 //
 // Run it in the checkout the eval will use: every commit it records is one that checkout holds, in full. It
-// reads GitHub and git, and writes only --out.
+// reads GitHub, git and this computer's autopilot state, and writes only --out.
 //
-//   flagged  a PR with a posted desk review counting P0s or P1s, every one confirmed by refutation
-//            (`unrefuted=0`) and named on its checks line at a file:line the reviewed commit holds. The first
-//            such review gives the head and the known findings, each titled with what the review says of it.
-//   clean    a PR no posted review found a P0 or P1 on, at its first review that finished: as many as are flagged
+//   flagged  a review round of the PR's ticket, self-reviews included, that raised a P0 or P1 its refuter
+//            confirmed: one entry a round, at the commit it reviewed. Each bug names in `found_by` every
+//            reviewer that raised it as a P0 or P1, a merged duplicate included, and the model that ran on.
+//            The round's results file (findings-backfill.mjs keptResults) gives the reviewer, and the model
+//            where it has one; else the findings log's line for that round does (findings.mjs), else the
+//            ticket's worker logs (seat-usage.mjs).
+//   clean    a PR no round and no posted review found a P0 or P1 on, at its first posted review that
+//            finished: as many as there are flagged PRs
 //   misses   a PR in review-misses.jsonl, at the head whose clean verdict was wrong, with each missed finding
 //            whose text gives a P0 or P1 and a file:line that head holds
-// The known list is what desk confirmed then, never every bug there was.
+// The known list is what desk confirmed then, never every bug there was. A bug whose record does not say which
+// reviewer raised it, or on which model, is left out and counted in `left_out_bugs`: a posted review alone
+// never says.
 //
 // The base is where the head left the branch it merged into, as that branch stood just before the merge. A PR
 // whose commits or findings cannot be placed is left out, and named with why in the output and in the file's
 // `left_out`. A PR's description is its body's first paragraph: what follows describes the PR as merged, its
 // known findings fixed and its reviews clean.
 import { spawnSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
-import { basename } from 'node:path';
+import { readdirSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
-import { SEVERE, git as gitIn } from './finder-eval.mjs';
-import { firstAt, reviewChecks, reviewFindings } from './fix-tries.mjs';
+import { stateFolders } from './batches.mjs';
+import { FINDER_SEATS, MIN_PAIRS, SEVERE, git as gitIn, ownPrs, roleOf } from './finder-eval.mjs';
+import { keptResults } from './findings-backfill.mjs';
+import { roundRows } from './findings.mjs';
+import { firstAt } from './fix-tries.mjs';
 import { loginIn } from './gate.mjs';
+import { readLogFile } from './harvest.mjs';
 import { readMisses } from './review-misses.mjs';
+import { seatUsage } from './seat-usage.mjs';
 import { parseVerdict } from './undraft.mjs';
+import { workerLogs } from './worker-cost.mjs';
 
 const USAGE = 'usage: finder-set.mjs --out <file.json> [--prs <n>]';
 const PASS_RULE = { min_recall: 0.8, max_false_positive_share: 0.2 };
+const NO_REVIEWER = 'its review does not say which reviewer raised it';
+const NO_MODEL = 'its review does not say which model the reviewer that raised it ran on';
 
 function parseArgs(argv) {
   const o = { out: null, prs: '200' };
@@ -68,59 +82,120 @@ function placeOf(text, head, git) {
   return blob.status === 0 && line >= 1 && line <= blob.stdout.replace(/\n$/, '').split('\n').length ? { file, line } : null;
 }
 
-// What a review says of one of its findings (reviewFindings), without its severity, place and markup; '' where
-// it gives only those.
-function claimOf({ text, claim }) {
-  const at = firstAt(text), tidy = (s) => s.replace(/^(?:-\d+)?`?[\s*:·—-]*/, '').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
-  return tidy(text.slice(text.indexOf(at) + at.length)) || tidy(claim ?? '');
+// The confirmed P0s and P1s of one round's results file, a merged duplicate with the finding it merged into.
+// `modelOf(role)` is the model a Claude seat ran on where the file does not say, or null.
+//   -> [{ severity, where, title, by: [{ reviewer, model }] }], `model` null where neither says
+function bugsOf({ seats, findings }, modelOf) {
+  const byId = new Map(findings.filter((f) => f?.id != null).map((f) => [String(f.id), f]));
+  const root = (f) => (f.result === 'DUPLICATE' ? byId.get(String(f.duplicate_of)) : f);
+  const finder = (role) => {
+    const seat = (Array.isArray(seats) ? seats : []).find((s) => s?.role === role);
+    if (!seat) return [];
+    const model = seat.model ?? (seat.vendor === 'claude' ? modelOf(role) : seat.vendor ?? null);
+    // A reviewer that ran on both models is two seats, `<role>-opus` and `<role>-sonnet`.
+    return [{ reviewer: role.replace(/-(?:opus|sonnet)$/, ''), model }];
+  };
+  const raised = new Map();
+  for (const f of findings) if (SEVERE.includes(f?.severity) && root(f)?.result === 'CONFIRMED') raised.set(root(f), [...(raised.get(root(f)) ?? []), f]);
+  return [...raised].map(([merged, as]) => {
+    const { severity, where, title } = as.includes(merged) ? merged : as[0];
+    return { severity, where: String(where ?? ''), title: String(title ?? '').replace(/\s+/g, ' ').trim(), by: as.flatMap((f) => finder(String(f.seat ?? ''))) };
+  });
 }
 
-// One review's P0s and P1s as `known` entries, from its checks line. Throws, saying why, unless every one is
-// confirmed, placed and described.
-function knownOf({ verdict, body }, head, git) {
-  if (verdict.unrefuted !== '0') throw new Error('its review left a finding unrefuted');
-  const found = (reviewChecks(body) ?? []).filter((c) => SEVERE.includes(c.severity));
-  const listed = SEVERE.map((s) => found.filter((c) => c.severity === s).length).join(' and '), counted = `${verdict.p0} and ${verdict.p1}`;
-  if (listed !== counted) throw new Error(`its review counts ${counted} P0s and P1s, and its checks line lists ${listed}`);
-  const said = reviewFindings(body, SEVERE);
-  return found.map((c, i) => {
-    const at = placeOf(c.where ?? '', head, git);
-    if (!at) throw new Error(`its review's finding at ${c.where} is at no line of ${head}`);
-    // Findings of one severity at one place are told apart by their order.
-    const nth = found.slice(0, i).filter((x) => x.severity === c.severity && x.where === c.where).length;
-    const mine = said.filter((f) => f.sev === c.severity && firstAt(f.text) === firstAt(c.where))[nth];
-    const title = mine ? claimOf(mine) : '';
-    if (!title) throw new Error(`its review does not say what its finding at ${c.where} is`);
-    return { id: `k${i + 1}`, severity: c.severity, ...at, title };
+// Whether PR `p`'s branch holds ticket `key`, whole: DS-21 is not in feat/DS-2147-x.
+const isOf = (key) => (p) => String(p.headRefName ?? '').split(key).some((after, i) => i > 0 && !/^[A-Za-z0-9]/.test(after));
+
+// Every review round kept in `states` for a ticket with a PR in `prs`, oldest first within a ticket.
+//   -> [{ key, run, sha, pr, bugs, open }], `pr` the one the round named, `open` whether it left a P0 or P1 standing
+function keptRounds(states, prs) {
+  const rounds = states.flatMap((state) => {
+    let keys = [];
+    try { keys = readdirSync(join(state, 'reviews')).filter((key) => prs.some(isOf(key))); } catch { /* no review was kept there */ }
+    return keys.flatMap((key) => {
+      const rows = roundRows(state, key);
+      let logs = null; // read only for a round whose line names no model
+      const logged = (run, role) => {
+        logs ??= workerLogs(state, key).flatMap((f) => { try { return [seatUsage(readLogFile(f))]; } catch { return []; } });
+        return logs.map((use) => use.get(run)?.get(role)?.model).find(Boolean) ?? null;
+      };
+      return keptResults(state, key).filter(({ results: r }) => /^[0-9a-f]{40}$/.test(r?.sha) && Array.isArray(r.findings))
+        .sort((a, b) => a.results.round - b.results.round)
+        .map(({ run: name, results: r }) => {
+          // A copy posted again with its gaps accepted or listed anew is the round it was copied from.
+          const run = name.replace(/-(?:accepted|relisted)$/, '');
+          const row = rows.find((l) => l.review_run === run);
+          const modelOf = (role) => row?.seats?.find((s) => s.role === role)?.model ?? logged(run, role);
+          return { key, run, sha: r.sha, pr: row?.fingerprint?.inputs.pr ?? null, bugs: bugsOf(r, modelOf), open: r.findings.some((f) => SEVERE.includes(f?.severity) && f.result !== 'REJECTED') };
+        });
+    });
   });
+  const ids = rounds.map((r) => `${r.key} ${r.run}`);
+  return rounds.filter((_, i) => ids.indexOf(ids[i]) === i);
+}
+
+// The merged PR of `prs` a round reviewed, or null: the one it named, else the one whose branch holds its
+// ticket's key, and of several the one whose own commits hold the reviewed one.
+function prOf(round, prs, git) {
+  if (round.pr != null) return prs.find((p) => p.number === Number(round.pr)) ?? null;
+  const named = prs.filter(isOf(round.key));
+  const holds = (at) => git('merge-base', '--is-ancestor', round.sha, at).status === 0;
+  if (named.length < 2) return named[0] ?? null;
+  const own = named.filter((p) => holds(p.mergeCommit?.oid) && !holds(`${p.mergeCommit?.oid}^1`));
+  return own.length === 1 ? own[0] : null;
 }
 
 const intro = (body) => String(body ?? '').replace(/<!--[\s\S]*?-->/g, '').split(/^#{1,6}\s/m)[0].trim().split(/\r?\n\s*\n/)[0];
 const entry = (p, commits, known, more = {}) => ({ id: `pr-${p.number}`, pr: p.number, title: p.title, description: intro(p.body), ...commits, ...more, known });
 const severe = (v) => Number(v.p0) + Number(v.p1);
 
-// The eval file's PRs from merged PRs `prs` (gh's JSON, newest first) and review-misses entries `misses`.
-//   -> { prs: [entry], leftOut: [{ pr, why }] }
-function buildSet(prs, misses, { git, logins }) {
+// PR `p`'s entries from its `rounds`, one a round with a bug that can be listed; `leave(bugs, why)` is told of
+// the rest. The first is `pr-<n>`, and each later one adds its round's id.
+function entriesOf(p, rounds, git, leave) {
+  const entries = [];
+  for (const r of rounds.filter((x) => x.bugs.length)) {
+    let at;
+    try { at = commitsOf(p, r.sha, git); } catch (e) { leave(r.bugs.length, e.message); continue; }
+    const known = [];
+    for (const { severity, where, title, by } of r.bugs) {
+      const found_by = by.filter((f, i) => f.model && by.findIndex((x) => x.reviewer === f.reviewer && x.model === f.model) === i);
+      const place = placeOf(where, at.head, git);
+      if (!found_by.length) leave(1, by.length ? NO_MODEL : NO_REVIEWER);
+      else if (!place) leave(1, `its review's finding at ${where || 'no place'} is at no line of ${at.head}`);
+      else if (!title) leave(1, `its review does not say what its finding at ${where} is`);
+      else known.push({ id: `k${known.length + 1}`, severity, ...place, title, found_by });
+    }
+    if (known.length) entries.push({ ...entry(p, at, known), ...(entries.length ? { id: `pr-${p.number}-${r.run}` } : {}) });
+  }
+  return entries;
+}
+
+// The eval file's PRs from merged PRs `prs` (gh's JSON, newest first), review-misses entries `misses` and the
+// kept `rounds` (keptRounds).
+//   -> { prs: [entry], leftOut: [{ pr, why, bugs? }] }, `bugs` how many that reason left out of a flagged PR
+function buildSet(prs, misses, rounds, { git, logins }) {
   const flagged = [], candidates = [], clean = [], missed = [], leftOut = [];
   const missing = misses.filter((e) => e.misses?.length);
   const tried = (list, pr, make) => { try { list.push(make()); return null; } catch (e) { return { pr, why: e.message }; } };
+  const roundsOf = Map.groupBy(rounds, (r) => prOf(r, prs, git)?.number);
   for (const p of prs) {
-    const reviews = p.reviews.filter((r) => loginIn(r.author?.login, logins)).map((r) => ({ verdict: parseVerdict(r.body), body: r.body })).filter((r) => r.verdict);
-    const found = reviews.filter((r) => severe(r.verdict) > 0);
-    const done = reviews.find((r) => r.verdict.partial === '0' && r.verdict.unrefuted === '0');
-    if (!found.length) { if (done && !missing.some((e) => Number(e.pr) === p.number)) candidates.push([p, done]); continue; }
-    let why = null;
-    for (const r of found) {
-      const failed = tried(flagged, p.number, () => { const at = commitsOf(p, r.verdict.sha, git); return entry(p, at, knownOf(r, at.head, git)); });
-      if (!failed) { why = null; break; }
-      why ??= failed;
-    }
-    if (why) leftOut.push(why);
+    const mine = roundsOf.get(p.number) ?? [];
+    const verdicts = p.reviews.filter((r) => loginIn(r.author?.login, logins)).map((r) => parseVerdict(r.body)).filter(Boolean);
+    const found = verdicts.filter((v) => severe(v) > 0);
+    const done = verdicts.find((v) => v.partial === '0' && v.unrefuted === '0');
+    if (!found.length && !mine.some((r) => r.open)) { if (done && !missing.some((e) => Number(e.pr) === p.number)) candidates.push([p, done]); continue; }
+    const left = new Map();
+    const leave = (bugs, why) => left.set(why, (left.get(why) ?? 0) + bugs);
+    flagged.push(...entriesOf(p, mine, git, leave));
+    // A posted review whose round was not kept, once however often it was posted.
+    const unkept = Map.groupBy(found.filter((v) => !mine.some((r) => r.sha === v.sha && r.bugs.length)), (v) => v.sha);
+    for (const posts of unkept.values()) leave(Math.max(...posts.map(severe)), NO_REVIEWER);
+    for (const [why, bugs] of left) leftOut.push({ pr: p.number, bugs, why });
   }
-  for (const [p, r] of candidates) {
-    if (clean.length === flagged.length) break;
-    const why = tried(clean, p.number, () => entry(p, commitsOf(p, r.verdict.sha, git), []));
+  const wanted = new Set(flagged.map((e) => e.pr)).size;
+  for (const [p, verdict] of candidates) {
+    if (clean.length === wanted) break;
+    const why = tried(clean, p.number, () => entry(p, commitsOf(p, verdict.sha, git), []));
     if (why) leftOut.push(why);
   }
   for (const e of missing) {
@@ -140,25 +215,32 @@ function buildSet(prs, misses, { git, logins }) {
   return { prs: [...flagged, ...clean, ...missed], leftOut };
 }
 
+// How many bugs were left out because their record does not say who raised them, by reason.
+const unattributed = (leftOut) => Object.fromEntries([NO_REVIEWER, NO_MODEL].map((why) => [why, leftOut.filter((l) => l.why === why).reduce((n, l) => n + l.bugs, 0)]));
+
 // The eval file's text, one PR a line, so a rebuilt set diffs by PR.
 const render = ({ prs, leftOut }, seed) => {
   const rows = (list) => (list.length ? `[\n${list.map((x) => `    ${JSON.stringify(x)}`).join(',\n')}\n  ]` : '[]');
-  return `{\n  "pass_rule": ${JSON.stringify(PASS_RULE)},\n  "seed": ${JSON.stringify(seed)},\n  "left_out": ${rows(leftOut)},\n  "prs": ${rows(prs)}\n}\n`;
+  return `{\n  "pass_rule": ${JSON.stringify(PASS_RULE)},\n  "seed": ${JSON.stringify(seed)},\n  "left_out_bugs": ${JSON.stringify(unattributed(leftOut))},\n  "left_out": ${rows(leftOut)},\n  "prs": ${rows(prs)}\n}\n`;
 };
 
 function main(argv) {
   const o = parseArgs(argv);
   const repo = E.ghRepo(), logins = E.verdictLogins();
   if (!logins) throw new Error('config §1 GitHub handle is not set, so no review can be told to be desk\'s');
-  const r = spawnSync('gh', ['pr', 'list', '--repo', repo, '--state', 'merged', '--limit', o.prs, '--json', 'number,title,body,mergeCommit,reviews'], { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 });
+  const r = spawnSync('gh', ['pr', 'list', '--repo', repo, '--state', 'merged', '--limit', o.prs, '--json', 'number,title,body,headRefName,mergeCommit,reviews'], { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 });
   if (r.status !== 0) throw new Error(`could not read ${repo}'s merged PRs: ${r.error?.message ?? r.stderr.trim()}`);
-  const set = buildSet(JSON.parse(r.stdout), readMisses(E.repoStateOf(E.stateDir())), { git: (...a) => gitIn(process.cwd(), ...a), logins });
-  for (const l of set.leftOut) console.log(`left out: #${l.pr}: ${l.why}`);
-  const n = (f) => set.prs.filter(f).length;
+  const state = E.repoStateOf(E.stateDir());
+  const prs = JSON.parse(r.stdout);
+  const set = buildSet(prs, readMisses(state), keptRounds(stateFolders(state), prs), { git: (...a) => gitIn(process.cwd(), ...a), logins });
+  for (const l of set.leftOut) console.log(`left out: #${l.pr}: ${l.bugs > 1 ? `${l.bugs} bugs: ` : ''}${l.why}`);
+  for (const [why, bugs] of Object.entries(unattributed(set.leftOut))) console.log(`bugs left out: ${bugs}: ${why}`);
+  const n = (f) => new Set(set.prs.filter(f).map((p) => p.pr)).size;
   const flagged = n((p) => p.known.length && !p.slice), clean = n((p) => !p.known.length);
   if (!flagged || !clean) throw new Error(`nothing written: a set needs a PR with a known P0 or P1 and a clean one (found ${flagged} and ${clean})`);
   writeFileSync(o.out, render(set, basename(o.out, '.json')));
-  console.log(`${o.out}: ${flagged} PRs with a known P0 or P1, ${clean} clean, ${n((p) => p.slice)} in the misses slice, ${set.leftOut.length} left out`);
+  for (const seat of FINDER_SEATS) console.log(`${roleOf(seat)}: ${ownPrs(set.prs, seat).length} PRs with a bug it found on Opus (--compare-models needs ${MIN_PAIRS})`);
+  console.log(`${o.out}: ${flagged} PRs with a known P0 or P1, ${clean} clean, ${n((p) => p.slice)} in the misses slice, ${new Set(set.leftOut.map((l) => l.pr)).size} with something left out`);
 }
 
 if (isMain(import.meta.url, process.argv[1])) {

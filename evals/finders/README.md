@@ -12,7 +12,8 @@ file per replay set:
   "learned_checks": "optional: review-bar.learned.md's text, carried after the house asks",
   "prs": [
     { "id": "pr-2381", "pr": 2381, "title": "fix(handoff): …", "description": "the PR's author-written body", "base": "<sha>", "head": "<sha>",
-      "known": [{ "id": "k1", "severity": "P1", "file": "desk/bin/handoff.mjs", "line": 42, "title": "…" }] },
+      "known": [{ "id": "k1", "severity": "P1", "file": "desk/bin/handoff.mjs", "line": 42, "title": "…",
+                  "found_by": [{ "reviewer": "tests", "model": "claude-opus-5-6" }] }] },
     { "id": "pr-2375", "pr": 2375, "base": "<sha>", "head": "<sha>", "known": [] },
     { "id": "pr-2290", "pr": 2290, "base": "<sha>", "head": "<sha>", "slice": "misses",
       "known": [{ "id": "m1", "severity": "P1", "file": "desk/bin/x.mjs", "line": 7, "title": "…" }] }
@@ -29,7 +30,10 @@ file per replay set:
   main set is every PR with a known finding and as many clean PRs, or all of them
   when there are fewer, drawn by the seed. The report names the PRs left out. Each needs a `title`
   saying what the bug is: a P0 or P1 in the same file within 10 lines finds it only where the refuter
-  confirms that finding and says it is the same bug as the title.
+  confirms that finding and says it is the same bug as the title. A PR listed more than once, at the
+  commit of each review that found a bug in it, is replayed once.
+- **`found_by`** lists each reviewer that raised the bug in a past review, by its role there, and the
+  model it ran on. Only `--compare-models` reads it.
 - **`"slice": "misses"`** marks a PR whose review called it clean and whose finding the outside
   reviewer later confirmed (the PRs `review-misses.mjs` records in `<state>/review-misses.jsonl`). They
   are scored apart from the main set and the pass rule does not judge them.
@@ -38,21 +42,29 @@ file per replay set:
 
 ## Building a set
 
-`finder-set.mjs` writes one from a repo's merged PRs and the reviews desk posted on them, and from
-`review-misses.jsonl` for the misses slice. Run it in the checkout the eval will use:
+`finder-set.mjs` writes one from a repo's merged PRs, the review rounds desk kept for their tickets on
+this computer (`<state>/reviews/<KEY>/`, self-reviews included), and `review-misses.jsonl` for the misses
+slice. Run it in the checkout the eval will use:
 
 ```
 node ~/.claude/desk/bin/finder-set.mjs --out evals/finders/<set>.json [--prs 200]
 ```
 
-A PR is flagged where a review confirmed every P0 and P1 it counts, each at a line its reviewed commit
-holds. A finding's `title` is what the review says of it. As many PRs whose reviews found none are taken
-as clean. A PR whose commits are not in the checkout, or whose findings cannot be placed or are not
-described, is left out and named in the output and in the file's `left_out`. `known` is what desk
-confirmed at the time, not every bug there was. The pass rule written is the example above.
+Each P0 or P1 a round's refuter confirmed is listed under every reviewer that raised it, at the commit
+that round reviewed. Its model comes from the round's results file, else the findings log, else the
+worker's log. As many PRs on which no review found a P0 or P1 are taken as clean.
+
+A bug is left out where its commit is not in the checkout, its line is not in that commit, or it is not
+described; its PR is named with why in the output and in the file's `left_out`. So is one whose review
+does not say which reviewer raised it, or on which model, and those are counted in `left_out_bugs`. A
+posted review whose round was not kept never says. `known` is what desk confirmed at the time, not every
+bug there was. The pass rule written is the example above. The output ends with how many PRs hold a bug
+each reviewer found on Opus.
 
 `desk-skills.json` is this repo's set, from its 200 newest merged PRs on 2026-12-28: 24 with a known P0
-or P1 and 24 clean. The repo had no `review-misses.jsonl`, so its misses slice is empty.
+or P1 and 24 clean. It was built before `found_by` was recorded, so `--compare-models` counts none of its
+bugs for any reviewer and does not start: rebuild it first. The repo had no `review-misses.jsonl`, so its
+misses slice is empty.
 
 ## Comparing how much a finder reads
 
@@ -75,18 +87,30 @@ node ~/.claude/desk/bin/skill-eval.mjs --finders --compare-reading --eval evals/
 
 ## Comparing Opus and Sonnet
 
-`--compare-models` runs each seat, named on `opus`, on Opus and on Sonnet on every PR, with the same
-brief, instructions, effort and refuter. The report adds a section per reviewer: its effort, the version
-of its instructions, the model versions that ran, finished pairs, known P0s and P1s confirmed, new
-confirmed findings, rejected findings and cost for each model, and every known bug Opus confirmed and
-Sonnet missed. A reviewer passes where Opus confirmed a known bug in 20 finished pairs or more and Sonnet
-missed none of those bugs. Each is judged alone. A pair with either run unfinished, by a failure, the
-spend cap or a finding its refuter left unanswered, is left out and counted.
+`--compare-models` runs each seat, named on `opus`, on Opus and on Sonnet, with the same brief,
+instructions, effort and refuter. A reviewer is given the PRs holding a bug it found itself, on Opus, in a
+past review (`found_by`), each PR once, and as many clean ones. The report adds a section per reviewer: its
+effort, the version of its instructions, the model versions that ran, finished pairs, known P0s and P1s
+confirmed, new confirmed findings, rejected findings and cost for each model, and every known bug Opus
+confirmed and Sonnet missed. A reviewer passes where Opus confirmed a bug it had found in 20 finished
+pairs or more and Sonnet missed no known bug Opus confirmed. Each is judged alone. A pair with either run
+unfinished, by a failure, the spend cap or a finding its refuter left unanswered, is left out and counted.
+
+It stops before any model runs, saying why, unless it can reach a verdict:
+
+- **Enough PRs.** Each reviewer needs 20 PRs holding a bug it found on Opus, with their commits in the
+  checkout. It says how many more are needed.
+- **A known cost.** What a pair last cost is read from the results file `--last-run` names, else from the
+  newest one recorded for that reviewer with `levers.mjs replay` (below). With neither, give an estimate
+  with `--pair-usd <usd>`.
+- **A large enough cap.** `--total-budget-usd` must fit 20 pairs of each reviewer at that cost. It says the
+  least they could cost, and the cap to give. Those pairs run first, then the reviewer's other PRs, then
+  the clean ones.
 
 ```
 node ~/.claude/desk/bin/skill-eval.mjs --finders --compare-models --eval evals/finders/desk-skills.json \
   --repo <checkout> --seat simplicity=opus --seat mira-playwright-expert=opus --refuter-model codex \
-  --max-budget-usd <usd> --total-budget-usd <usd>
+  --max-budget-usd <usd> --total-budget-usd <usd> [--last-run <results.json>] [--pair-usd <usd>]
 ```
 
 `--refuter-model codex` has Codex refute every P0 and P1 finding of both models, one finding a call, as it
@@ -111,6 +135,5 @@ Each reviewer that passed can then run on Sonnet in tickets the `finder-model` l
 `sonnet-light` for, while its instructions, effort and refuter are still the replay's. Replay at the
 effort live reviews start at (`--seat simplicity=opus:medium`, say; `desk-env effort 4b` prints it).
 
-A set's known bugs are the ones any seat found, not only these two reviewers. `desk-skills.json` has 24
-PRs with one, so a reviewer is judged only if on Opus it finds the known bug in 20 of those 24. One that
-rarely finds a P0 or P1 will read as too few to judge until the set holds more of the bugs it does find.
+Opus may not find again every bug it found before, so a reviewer with just 20 PRs can still end as too few
+to judge. A set with more of them leaves room for that.

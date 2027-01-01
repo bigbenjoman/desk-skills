@@ -1,6 +1,6 @@
 // suite: skill eval harness (task set with and without a skill, keep/trim/drop)
 // layer: L2
-// budget: 180 DS-2063 (75 CPU s locally with both reading versions and both models replayed over stub seats, and a PR run's p90 is about twice a local run, so ~150 s, x 1.2)
+// budget: 220 DS-2147 (91 CPU s locally with both reading versions and both models replayed over stub seats, 20 PRs or more a comparison, and a PR run's p90 is about twice a local run, so ~182 s, x 1.2)
 // covers: desk/bin/skill-eval.mjs desk/bin/finder-eval.mjs desk/bin/finder-set.mjs evals/finders/desk-skills.json
 import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, cpSync, readdirSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, loadTasks, readRun, verdict, checkPasses } from '../desk/bin/skill-eval.mjs';
-import { loadEvalFile, parseVerdicts } from '../desk/bin/finder-eval.mjs';
+import { loadEvalFile, ownPrs, parseVerdicts, pickOwn } from '../desk/bin/finder-eval.mjs';
 import { filesRead } from '../desk/bin/seat-answer.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -289,6 +289,7 @@ const paired = () => {
   if (title.startsWith('pair elsewhere')) return at(sonnet ? 'elsewhere' : 'k1', sonnet ? 14 : 12);
   if (title.startsWith('pair rejected')) return at(sonnet ? 'wrong' : 'k1');
   if (title.startsWith('pair unanswered') && sonnet) return at('codex says nothing');
+  if (title.startsWith('pair quiet')) return 'NO FINDINGS';
   if (title.startsWith('pair two')) return at('k1') + at('spurious-lena', 2);
   return title.startsWith('pair ') ? at('k1') : 'NO FINDINGS';
 };
@@ -578,57 +579,65 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
 
   // ---- the simplicity and tests reviewers, each on Opus and on Sonnet
   writeFileSync(join(home, '.claude', 'agents', 'mira-playwright-expert.md'), readFileSync(join(dirname(SCRIPT), '..', '..', 'agents', 'mira-playwright-expert.md')));
-  const pairPr = (title, i = 0) => ({ id: `${title.replace(' ', '-')}-${i}`, title, base, head: prs[0].head, known });
+  const by = (...reviewers) => reviewers.map((reviewer) => ({ reviewer, model: 'claude-opus-5-6' }));
+  const own = [{ ...known[0], found_by: by('simplicity', 'tests') }];
+  const pairPr = (title, i = 0, more = {}) => ({ id: `${title.replace(' ', '-')}-${i}`, title: `${title} ${i}`, base, head: prs[0].head, known: own, ...more });
+  // PRs on which neither model finds the bug, so a comparison has the 20 it needs to start.
+  const quiet = (n) => Array.from({ length: n }, (_, i) => pairPr('pair quiet', i));
   const REVIEWERS = ['--seat', 'simplicity=opus', '--seat', 'mira-playwright-expert=opus'];
-  const models = (name, list, args = REVIEWERS) => {
+  const models = (name, list, args = REVIEWERS, cost = ['--pair-usd', '0.04']) => {
     const at = join(F, `out-${name}`);
-    const p = finders(['--eval', evalFile(name, { pass_rule: RULE, prs: list }), '--compare-models', '--seed', 's1', '--out', at, ...args]);
+    const p = finders(['--eval', evalFile(name, { pass_rule: RULE, prs: list }), '--compare-models', '--seed', 's1', '--out', at, ...cost, ...args]);
     const section = (seat) => p.stdout.split(/^### /m).find((s) => s.startsWith(`${seat}: `))?.split('\n') ?? [];
     return { p, at, section, results: existsSync(join(at, 'results.json')) ? JSON.parse(readFileSync(join(at, 'results.json'), 'utf8')) : null };
   };
-  const mixed = [...['pair both', 'pair missed', 'pair elsewhere', 'pair rejected', 'pair half'].map((title) => pairPr(title)), prs[3]];
+  // On `pair other` Opus finds only the bug another reviewer had found, not each one's own.
+  const others = pairPr('pair other', 0, { known: [{ ...known[0], found_by: by('correctness') }, { id: 'K9', severity: 'P1', file: 'c.js', line: 20, title: 'bug k9', found_by: by('simplicity', 'tests') }] });
+  const mixed = [...['pair both', 'pair missed', 'pair elsewhere', 'pair rejected', 'pair half'].map((title) => pairPr(title)), others, ...quiet(14), prs[3]];
   const bare = models('models-bare', mixed);
-  t('DS-2063 a simplicity seat with no desk-kiss installed is refused before any call', [bare.p.status, /^refusing to start: the simplicity seat needs desk-kiss/.test(bare.p.stderr), read(flog).length].join(), '2,true,0');
+  t('DS-2063 a simplicity seat with no desk-kiss installed is refused before any call', [bare.p.status, /^refusing to start: the simplicity seat needs desk-kiss/m.test(bare.p.stderr), read(flog).length].join(), '2,true,0');
   const kiss = `${readFileSync(join(dirname(SCRIPT), '..', '..', 'skills', 'desk-kiss', 'SKILL.md'), 'utf8')}\nINSTALLED-KISS\n`;
   mkdirSync(join(home, '.agents', 'skills', 'desk-kiss'), { recursive: true });
   writeFileSync(join(home, '.agents', 'skills', 'desk-kiss', 'SKILL.md'), kiss);
-  const mix = models('models', mixed);
+  const mix = models('models', mixed, ['--seat', 'simplicity=opus']);
   if (mix.p.status !== 0) console.log(mix.p.stderr);
   t('DS-2063 the comparison runs to completion', mix.p.status, 0);
   // AC1
   const argOf = (c, flag) => c.args[c.args.indexOf(flag) + 1];
   const mixCalls = read(flog);
-  const reviews = mixCalls.filter((c) => argOf(c, '--agent') !== 'ada-devils-advocate' && titleOf(c) !== 'pair half');
+  const reviews = mixCalls.filter((c) => argOf(c, '--agent') !== 'ada-devils-advocate' && !titleOf(c).startsWith('pair half'));
   const twins = Object.values(Object.groupBy(reviews, (c) => `${argOf(c, '--agent')} ${titleOf(c)}`));
   const alike = (c) => JSON.stringify([c.head, c.cwd, c.args.map((a, i) => (c.args[i - 1] === '--model' ? '' : c.args[i - 1] === '--settings' ? JSON.parse(readFileSync(a, 'utf8')).permissions : a))]);
-  tj('DS-2063 AC1 each reviewer runs once on Opus and once on Sonnet on each PR, the same but for the model', [twins.length, twins.every((l) => l.length === 2 && l.map((c) => argOf(c, '--model')).sort().join() === 'opus,sonnet' && alike(l[0]) === alike(l[1]))], [10, true]);
+  tj('DS-2063 AC1 the reviewer runs once on Opus and once on Sonnet on each PR, the same but for the model', [twins.length, twins.every((l) => l.length === 2 && l.map((c) => argOf(c, '--model')).sort().join() === 'opus,sonnet' && alike(l[0]) === alike(l[1]))], [20, true]);
   t('DS-2063 AC1 both are refuted on the same model', new Set(mixCalls.filter((c) => argOf(c, '--agent') === 'ada-devils-advocate').map((c) => argOf(c, '--model'))).size, 1);
-  const kissed = reviews.find((c) => argOf(c, '--agent') === 'simplicity'), tested = reviews.find((c) => argOf(c, '--agent') === 'mira-playwright-expert');
+  const kissed = reviews.find((c) => argOf(c, '--agent') === 'simplicity');
   tj('DS-2063 AC1 the simplicity seat\'s instructions are the installed desk-kiss, and its brief names the phases and range', [JSON.parse(readFileSync(argOf(kissed, '--agents'), 'utf8')).simplicity.prompt.includes('INSTALLED-KISS'),
-    promptOf(kissed).includes(`Run Phases 2-5 of the desk-kiss skill in your instructions, and no other phase. \`RANGE\` is \`${base}...HEAD\``), promptOf(tested).includes('desk-kiss')], [true, true, false]);
+    promptOf(kissed).includes(`Run Phases 2-5 of the desk-kiss skill in your instructions, and no other phase. \`RANGE\` is \`${base}...HEAD\``)], [true, true]);
   const version = `desk-kiss ${createHash('sha256').update(kiss).digest('hex').slice(0, 12)}`;
   t('DS-2063 AC1 the report names the effort and the version of the instructions, the refuter and each model', mix.section('simplicity').includes(`Effort high · instructions ${version} · refuter claude-opus-9-9.`), true);
   t('DS-2063 AC1 so does results.json', mix.results.seats.filter((s) => s.seat === 'simplicity').map((s) => `${s.model} ${s.effort} ${s.version}`).join(), `opus high ${version},sonnet high ${version}`);
   // AC2, AC3: on Sonnet, a confirmed finding of another bug two lines from the known one, and a rejected one at its line.
-  for (const seat of ['simplicity', 'mira-playwright-expert']) {
-    t(`DS-2063 AC3 ${seat}: finished pairs, with the unfinished one left out and counted`, mix.section(seat).includes('5 finished pairs, 4 in which Opus confirmed a known P0 or P1. 1 unfinished pair left out of the comparison.'), true);
-    tj(`DS-2063 AC2 AC3 ${seat}: a finding near a known bug counts only as the same bug, confirmed`, mix.section(seat).filter((l) => l.startsWith('| claude-')), [
-      '| claude-opus-9-9 | 4/4 | 0 | 0 | $0.05 | $0.04 |', '| claude-sonnet-9-9 | 1/4 | 1 | 1 | $0.05 | $0.03 |']);
-  }
-  tj('DS-2063 AC4 each known bug Opus confirmed and Sonnet missed is named', mix.section('simplicity').filter((l) => l.startsWith('- ')).sort(), ['elsewhere', 'missed', 'rejected'].map((c) => `- pair-${c}-0: K1 (P1 a.js:12): bug k1`));
-  t('DS-2063 AC5 under 20 pairs in which Opus confirmed the known bug is too few to judge', mix.section('simplicity').includes('Not passed: too few to judge: Opus confirmed a known bug in 4 finished pairs, and a reviewer needs 20; Sonnet alone missed 3 known bugs.'), true);
+  t('DS-2063 AC3 finished pairs, with the unfinished one left out and counted', mix.section('simplicity').includes('20 finished pairs, 4 in which Opus confirmed a bug the reviewer had found. 1 unfinished pair left out of the comparison.'), true);
+  tj('DS-2063 AC2 AC3 a finding near a known bug counts only as the same bug, confirmed', mix.section('simplicity').filter((l) => l.startsWith('| claude-')), [
+    '| claude-opus-9-9 | 5/20 | 0 | 0 | $0.20 | $0.05 |', '| claude-sonnet-9-9 | 2/20 | 1 | 1 | $0.20 | $0.04 |']);
+  t('DS-2147 AC2 a bug only another reviewer had found is not one of the reviewer\'s 20, though Opus finds it in the replay', mix.results.results['simplicity@opus:high']['pair-other-0'].hits.join(), 'K1');
+  tj('DS-2063 AC4 each known bug Opus confirmed and Sonnet missed is named', mix.section('simplicity').filter((l) => l.startsWith('- pair-')).sort(), ['elsewhere', 'missed', 'rejected'].map((c) => `- pair-${c}-0: K1 (P1 a.js:12): bug k1`));
+  t('DS-2063 AC5 under 20 pairs in which Opus confirmed the known bug is too few to judge', mix.section('simplicity').includes('Not passed: too few to judge: Opus confirmed a bug the reviewer had found in 4 finished pairs, and a reviewer needs 20; Sonnet alone missed 3 known bugs.'), true);
   // AC6: at 20 such pairs each reviewer passes or not alone.
   const full = models('models-20', [...Array.from({ length: 19 }, (_, i) => pairPr('pair both', i)), pairPr('pair mira'), prs[3]]);
+  tj('DS-2063 AC1 both reviewers run on both models, and the tests reviewer is given no desk-kiss', [Object.keys(Object.groupBy(read(flog), (c) => `${argOf(c, '--agent')} ${argOf(c, '--model')}`)).sort(),
+    read(flog).some((c) => argOf(c, '--agent') === 'mira-playwright-expert' && promptOf(c).includes('desk-kiss'))], [['ada-devils-advocate opus', 'mira-playwright-expert opus', 'mira-playwright-expert sonnet', 'simplicity opus', 'simplicity sonnet'], false]);
   tj('DS-2063 AC6 20 such pairs and no bug Sonnet alone missed is a pass', [full.section('simplicity')[0], full.section('simplicity').some((l) => l.startsWith('Not passed'))], ['simplicity: passed', false]);
   tj('DS-2063 AC6 one bug Sonnet alone missed is not, for that reviewer alone', full.section('mira-playwright-expert').slice(0, 3), ['mira-playwright-expert: not passed', '', 'Not passed: Sonnet alone missed 1 known bug.']);
   tj('DS-2063 AC6 results.json holds each result', full.results.models.map((m) => [m.seat, m.judged, m.passed]), [['simplicity', 20, true], ['mira-playwright-expert', 20, false]]);
   // AC7
-  const stopped = models('models-cap', [...[0, 1, 2].map((i) => pairPr('pair both', i)), prs[3]], ['--seat', 'simplicity=opus', '--total-budget-usd', '1.04']);
-  t('DS-2063 AC7 the pairs a spent cap stopped are left out and counted', stopped.section('simplicity').some((l) => /^2 finished pairs, [12] in which Opus confirmed a known P0 or P1\. 2 unfinished pairs left out of the comparison\.$/.test(l)), true);
+  // A pair costs $0.04, four times the estimate, so the cap fits 8; the clean PR comes last.
+  const stopped = models('models-cap', [...Array.from({ length: 20 }, (_, i) => pairPr('pair both', i)), prs[3]], ['--seat', 'simplicity=opus', '--total-budget-usd', '1.3'], ['--pair-usd', '0.01']);
+  t('DS-2063 AC7 the pairs a spent cap stopped are left out and counted', stopped.section('simplicity').includes('8 finished pairs, 8 in which Opus confirmed a bug the reviewer had found. 13 unfinished pairs left out of the comparison.'), true);
 
   // ---- the same comparison with every finding refuted by Codex
   const CODEX_REFUTER = 'codex (gpt-6.1-sol at low)';
-  const cxRun = models('models-codex', ['pair both', 'pair two', 'pair rejected', 'pair unanswered'].map((title) => pairPr(title)).concat(prs[3]), ['--seat', 'simplicity=opus', '--refuter-model', 'codex']);
+  const cxRun = models('models-codex', ['pair both', 'pair two', 'pair rejected', 'pair unanswered'].map((title) => pairPr(title)).concat(quiet(16), prs[3]), ['--seat', 'simplicity=opus', '--refuter-model', 'codex']);
   if (cxRun.p.status !== 0) console.log(cxRun.p.stderr);
   const [probe, ...asked] = read(clog).map((c) => c.refute);
   tj('DS-2085 AC1 Codex answers a probe, and no finding of either model goes to Claude', [cxRun.p.status, probe, read(flog).filter((c) => argOf(c, '--agent') === 'ada-devils-advocate').length], [0, 'Reply with exactly: CODEX_OK', 0]);
@@ -636,21 +645,55 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   tj('DS-2085 AC1 it is asked about every finding of both models, one a call', [asked.every((p) => p.match(/^\d+\. P1 /gm)?.length === 1), asked.filter((p) => p.includes('codex says nothing')).length, [10, 11].includes(asked.length)], [true, 2, true]);
   t('DS-2085 AC1 the report names that refuter and the model it ran', cxRun.section('simplicity').includes(`Effort high · instructions ${version} · refuter ${CODEX_REFUTER}.`), true);
   tj('DS-2085 AC1 so does results.json', [cxRun.results.refuter, cxRun.results.models[0].refuter], ['codex', CODEX_REFUTER]);
-  t('DS-2085 AC2 the pair with a finding Codex left unanswered is left out and counted', cxRun.section('simplicity').includes('4 finished pairs, 3 in which Opus confirmed a known P0 or P1. 1 unfinished pair left out of the comparison.'), true);
+  t('DS-2085 AC2 the pair with a finding Codex left unanswered is left out and counted', cxRun.section('simplicity').includes('20 finished pairs, 3 in which Opus confirmed a bug the reviewer had found. 1 unfinished pair left out of the comparison.'), true);
   t('DS-2085 AC2 and named with why', cxRun.p.stdout.includes('- simplicity@sonnet:high on pair-unanswered-0: failed: its refutation: it left 1 finding(s) unanswered, asked twice'), true);
   tj('DS-2085 its verdicts are scored as Claude\'s are, and its cost is not metered', cxRun.section('simplicity').filter((l) => l.startsWith('| claude-')), [
-    '| claude-opus-9-9 | 3/3 | 1 | 0 | $0.04 | not metered |', '| claude-sonnet-9-9 | 2/3 | 1 | 1 | $0.04 | not metered |']);
+    '| claude-opus-9-9 | 3/19 | 1 | 0 | $0.20 | not metered |', '| claude-sonnet-9-9 | 2/19 | 1 | 1 | $0.20 | not metered |']);
   // The replayed repo says no to Codex, and the repo the eval is started in says yes.
   const allowed = readFileSync(repoCfg, 'utf8');
   writeFileSync(repoCfg, allowed.replace('| `codex-review` | Cross-vendor refutation | `yes` | `yes` |', '| `codex-review` | Cross-vendor refutation | `yes` | `no` |'));
-  const cannot = finders(['--eval', EVAL, '--compare-models', '--seat', 'simplicity=opus', '--refuter-model', 'codex', '--out', join(F, 'out-no-codex')]);
-  tj('DS-2085 a replayed repo that says no to Codex is never sent to it, and the run is refused before any paid call', [cannot.status, cannot.stderr.trim(), read(flog).length, read(clog).length], [2, 'refusing to start: the Codex refuter did not answer its probe: codex-exec exited 3 (config §3 codex-review is no)', 0, 0]);
+  const cannot = finders(['--eval', join(F, 'models-codex.json'), '--compare-models', '--pair-usd', '0.04', '--seat', 'simplicity=opus', '--refuter-model', 'codex', '--out', join(F, 'out-no-codex')]);
+  tj('DS-2085 a replayed repo that says no to Codex is never sent to it, and the run is refused before any paid call', [cannot.status, cannot.stderr.trim().split('\n').at(-1), read(flog).length, read(clog).length], [2, 'refusing to start: the Codex refuter did not answer its probe: codex-exec exited 3 (config §3 codex-review is no)', 0, 0]);
   writeFileSync(repoCfg, allowed);
 
   // Refused before any run.
   const refusedModels = (args) => { const p = finders(['--eval', EVAL, '--compare-models', '--out', join(F, 'out-refused'), ...args]); return [p.status, p.stderr.trim(), read(flog).length]; };
   tj('DS-2063 a seat not named on Opus is refused', refusedModels(['--seat', 'simplicity=sonnet']), [2, '--compare-models runs each seat on Opus and on Sonnet: name it simplicity=opus, not simplicity@sonnet:high', 0]);
   tj('DS-2063 so are the two comparisons together', refusedModels(['--seat', 'simplicity=opus', '--compare-reading']), [2, '--compare-models and --compare-reading cannot run together', 0]);
+  // A comparison that cannot reach a verdict stops before any model runs, Codex's probe included.
+  const cannotJudge = (list, ...args) => {
+    const at = join(F, 'out-no-verdict');
+    const p = models('no-verdict', list, ['--seat', 'simplicity=opus', '--out', at, ...args], []).p;
+    return [p.status, p.stderr.trim(), read(flog).length + read(clog).length, existsSync(at)];
+  };
+  const enoughPrs = quiet(20);
+  const few = [...quiet(17), ...[0, 1].map((i) => pairPr('pair twice', i, { pr: 7 })), pairPr('pair tests', 0, { known: [{ ...known[0], found_by: by('tests') }] }),
+    pairPr('pair sonnet', 0, { known: [{ ...known[0], found_by: [{ reviewer: 'simplicity', model: 'claude-sonnet-5-6' }] }] }), pairPr('pair unsaid', 0, { known })];
+  tj('DS-2147 AC2 AC4 with fewer than 20 PRs holding a bug the reviewer found on Opus, each once, it says how many more', cannotJudge([...few, pairPr('pair gone', 0, { head: '8'.repeat(40) }), prs[3]], '--pair-usd', '0.04', '--refuter-model', 'codex'),
+    [2, 'refusing to start: simplicity has 18 PRs holding a bug it found on Opus (and 1 more whose commits this checkout does not hold) and needs 20: 2 more', 0, false]);
+  tj('DS-2147 AC4 a sample under 20 is refused', cannotJudge(enoughPrs, '--sample', '19').slice(0, 3), [2, '--sample 19 is too few for --compare-models: a reviewer needs 20 PRs holding a bug it found', 0]);
+  const UNKNOWN = 'refusing to start: the cost of a pair is unknown for simplicity, as no comparison of it is recorded: give an estimate with --pair-usd <usd>, or a past run\'s file with --last-run <results.json>';
+  tj('DS-2147 AC6 with no recorded cost it says the cost is unknown', cannotJudge(enoughPrs), [2, UNKNOWN, 0, false]);
+  tj('DS-2147 AC6 an estimate is held to the cap too', cannotJudge(enoughPrs, '--pair-usd', '3').slice(0, 2), [2, 'refusing to start: --total-budget-usd 50 is too small for a verdict: 20 pairs of each reviewer cost at least $60.00 (simplicity 20 at $3.00, from the --pair-usd estimate), and the cap must be at least $60.50, as a run starts only while its $0.50 cap still fits']);
+  const lastRun = (name, each, seat = 'simplicity') => { const f = join(F, name); writeFileSync(f, JSON.stringify({ compare: '--compare-models', models: [{ seat, pairs: 2, opus: { cost: each, refuterCost: 0.4 }, sonnet: { cost: each, refuterCost: 0.5 } }] })); return f; };
+  const newest = lastRun('last-run.json', 1);
+  const TOO_SMALL = `refusing to start: --total-budget-usd 29 is too small for a verdict: 20 pairs of each reviewer cost at least $29.00 (simplicity 20 at $1.45, from ${newest}), and the cap must be at least $29.50, as a run starts only while its $0.50 cap still fits`;
+  tj('DS-2147 AC5 a cap too small for 20 pairs at the last run\'s cost is refused, with the least it could cost', cannotJudge(enoughPrs, '--last-run', newest, '--total-budget-usd', '29'), [2, TOO_SMALL, 0, false]);
+  t('DS-2147 AC5 with Codex refuting, which is not metered, the last run\'s refuter is left out', cannotJudge(enoughPrs, '--last-run', newest, '--refuter-model', 'codex', '--total-budget-usd', '19')[1].includes('cost at least $20.00 (simplicity 20 at $1.00,'), true);
+  tj('DS-2147 AC6 a last run of another reviewer gives no cost', cannotJudge(enoughPrs, '--last-run', lastRun('other-run.json', 1, 'mira-playwright-expert')).slice(0, 2), [2, UNKNOWN]);
+  const leverLog = join(home, '.desk-autopilot', 'acme__widgets', 'levers.jsonl');
+  mkdirSync(dirname(leverLog), { recursive: true });
+  writeFileSync(leverLog, [['2026-12-29', newest], ['2026-12-28', lastRun('older-run.json', 9)], ['2026-12-30', join(F, 'deleted.json')]].map(([day, evidence_file]) => `${JSON.stringify({ kind: 'replay', at: `${day}T00:00:00Z`, reviewer: 'simplicity', evidence_file })}\n`).join(''));
+  tj('DS-2147 AC5 with no --last-run the cost is the newest recorded replay\'s whose file is still there', cannotJudge(enoughPrs, '--pair-usd', '0.01', '--total-budget-usd', '29').slice(0, 2), [2, TOO_SMALL]);
+  rmSync(leverLog);
+  t('DS-2147 a cost given to any other run is refused', finders(['--eval', EVAL, '--seat', 'lena-code-reviewer=opus', '--pair-usd', '1']).stderr.trim(), '--pair-usd is for --compare-models alone');
+  t('DS-2147 a found_by with no model is refused', /PR f1 finding K1: found_by must list/.test(throws(() => loadEvalFile(evalFile('unsaid', { pass_rule: RULE, prs: [{ ...prs[0], known: [{ ...prs[0].known[0], found_by: [{ reviewer: 'tests' }] }] }] })))), true);
+  // Each reviewer's 20 come first, then its other PRs, then the clean ones; each is given its own PRs alone.
+  const many = [...Array.from({ length: 22 }, (_, i) => pairPr('pair s', i, { known: [{ ...known[0], found_by: by('simplicity') }] })), ...Array.from({ length: 20 }, (_, i) => pairPr('pair t', i, { known: [{ ...known[0], found_by: by('tests') }] })), prs[3], prs[4]];
+  const drawn = pickOwn(many, ['simplicity', 'mira-playwright-expert'], 's1');
+  const kindOf = ({ pr, names }) => `${/^pair [st]/.exec(pr.title)?.[0] ?? pr.id} ${names.join('+')}`;
+  tj('DS-2147 AC2 a reviewer is given the PRs holding its own bugs, its first 20 before any other', [Object.entries(Object.groupBy(drawn.plan.slice(0, 40), kindOf)).map(([k, l]) => `${k} ${l.length}`).sort(), drawn.plan.slice(40).map(kindOf), drawn.leftOut.map((p) => p.id)],
+    [['pair s simplicity 20', 'pair t mira-playwright-expert 20'], ['pair s simplicity', 'pair s simplicity', 'c2 simplicity+mira-playwright-expert'], ['m1']]);
   t('DS-2063 AC2 a known bug with no title is refused, as nothing says what a finding is compared with', /PR f1 finding K1: needs a title/.test(throws(() => loadEvalFile(evalFile('untitled', { pass_rule: RULE, prs: [{ ...prs[0], known: [{ ...prs[0].known[0], title: undefined }] }] })))), true);
 
   // ---- DS-2041: finder-set.mjs, over merged PRs of a scratch repo and a stub gh
@@ -672,24 +715,21 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
     sg('checkout', '-q', 'main');
     writeFileSync(join(setRepo, `main${number}.js`), 'm\n'); sg('add', '-A'); sg('commit', '-q', '-m', 'main moves');
     sg('merge', '-q', '--no-ff', '-m', `Merge ${number}`, `pr-${number}`);
-    return { from, reviewed, json: { number, title: `title ${number}`, body, mergeCommit: { oid: sg('rev-parse', 'HEAD') }, reviews: reviewsAt(reviewed), ...more } };
+    return { from, reviewed, json: { number, title: `title ${number}`, body, headRefName: `feat/T-${number}-x`, mergeCommit: { oid: sg('rev-parse', 'HEAD') }, reviews: reviewsAt(reviewed), ...more } };
   };
-  const review = (sha, { p0 = 0, p1 = 0, unrefuted = 0, items = [], login = 'me', said = true } = {}) => ({ author: { login }, body: [
-    '<!-- desk-review:local -->', `<!-- desk-review:verdict v=1 sha=${sha} p0=${p0} p1=${p1} p2=0 deferred=0 gaps=0 unrefuted=${unrefuted} partial=0 vendor=codex-cross round=1 -->`,
-    ...(items.length ? [`<!-- desk-review:checks v=1 findings=${items.length} items=${JSON.stringify(items.map(([severity, where], i) => ({ id: `F${i}`, where, severity, semantic: true })))} -->`] : []),
-    ...(said ? items.map(([severity, where], i) => `- **${severity}** **\`${where}\`: \`f()\` breaks, ${severity} number ${i + 1}.** It should not.`) : [])].join('\n') });
-  const one = [['P0', 'f1.js:3']];
-  const m1 = merged(1, '<!-- desk-pr: body -->\nWhat it does.\n\nThe last review is clean.\n\n### Changes\n- x', (s) => [review(s, { p0: 9, login: 'stranger' }), review(s, { p0: 1, p1: 2, items: [['P2', 'f1.js:3'], ['P0', 'f1.js:3'], ['P1', 'app/(shop)/page.js:30'], ['P1', 'app/(shop)/page.js:30']] })]);
-  const m2 = merged(2, 'b', () => [review(GONE, { p0: 1, items: one })]);
+  const review = (sha, { p0 = 0, p1 = 0, login = 'me' } = {}) => ({ author: { login }, body: `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${sha} p0=${p0} p1=${p1} p2=0 deferred=0 gaps=0 unrefuted=0 partial=0 vendor=codex-cross round=1 -->` });
+  const m1 = merged(1, '<!-- desk-pr: body -->\nWhat it does.\n\nThe last review is clean.\n\n### Changes\n- x', (s) => [review(s, { p0: 9, login: 'stranger' }), review(s, { p0: 1, p1: 1 })]);
+  const m2 = merged(2, 'b', () => []);
   const m3 = merged(3, 'Clean.', (s) => [review(s)]);
-  const m4 = merged(4, 'b', (s) => [review(s, { p0: 1, unrefuted: 1, items: [['P0', 'f4.js:1']] })]);
-  const m5 = merged(5, 'b', (s) => [review(s, { p0: 1, items: [['P0', 'f5.js:6']] })]);
+  const m4 = merged(4, 'b', (s) => [review(s, { p0: 1, p1: 2 }), review(s, { p0: 1, p1: 2 })]);
+  const m5 = merged(5, 'b', () => []);
   const m6 = merged(6, 'Missed.', (s) => [review(s)]);
   const m7 = merged(7, 'b', () => [review(GONE)]);
-  const m8 = merged(8, 'b', (s) => [review(s, { p0: 2, items: [['P0', 'f8.js:1']] })]);
+  const m8 = merged(8, 'b', (s) => [review(s)]);
   const m9 = merged(9, 'b', () => []);
-  const m10 = merged(10, 'b', (s) => [review(s, { p0: 1, items: [['P0', 'f10.js:1']], said: false })]);
-  writeFileSync(join(F, 'prs.json'), JSON.stringify([m10, m9, m8, m7, m6, m5, m4, m3, m2, m1].map((m) => m.json)));
+  const m10 = merged(10, 'b', () => []);
+  const m11 = merged(11, 'From a log.', (s) => [review(s)]);
+  writeFileSync(join(F, 'prs.json'), JSON.stringify([m11, m10, m9, m8, m7, m6, m5, m4, m3, m2, m1].map((m) => m.json)));
   writeFileSync(join(fbin, 'gh'), `#!/usr/bin/env node\nconst fs = require('fs');\nfs.appendFileSync(process.env.GH_LOG, JSON.stringify(process.argv.slice(2)) + '\\n');\nprocess.stdout.write(fs.readFileSync(${JSON.stringify(join(F, 'prs.json'))}, 'utf8'));\n`);
   chmodSync(join(fbin, 'gh'), 0o755);
   const setState = join(F, 'set-state');
@@ -697,6 +737,34 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   writeFileSync(join(setState, 'review-misses.jsonl'), [
     { key: 'T-6', pr: 6, misses: [{ head: m6.reviewed, kind: 'other', text: 'f6.js:2 **P1** a missed bug', link: null }, { head: m6.reviewed, kind: 'other', text: 'f6.js:3 no severity given', link: null }] },
     { key: 'T-99', pr: 99, misses: [{ head: m6.reviewed, kind: 'other', text: 'f6.js:2 P1 elsewhere', link: null }] },
+  ].map((l) => `${JSON.stringify(l)}\n`).join(''));
+  // A review round as desk keeps it: its results file and, with `ran`, the findings log's line naming each seat's
+  // model. A finding is [seat, severity, where, result, more].
+  const seatRow = (role) => ({ role: role.split(':')[0], vendor: role === 'codex' ? 'codex' : 'claude', status: 'ran', ...(role.includes(':') ? { model: role.split(':')[1] } : {}) });
+  const kept = (key, run, sha, seats, findings, { ran = null, round = 1 } = {}) => {
+    mkdirSync(join(setState, 'reviews', key), { recursive: true });
+    writeFileSync(join(setState, 'reviews', key, `desk-review-results-${run}.json`), JSON.stringify({ sha, round, gaps: 0, skipped_files: 0, seats: seats.map(seatRow),
+      findings: findings.map(([seat, severity, where, result = 'CONFIRMED', more = {}], i) => ({ id: `F${i + 1}`, seat, severity, where, title: `bug ${i + 1}\n of ${run}`, result, ...more })) }));
+    if (!ran) return;
+    mkdirSync(join(setState, 'workers'), { recursive: true });
+    writeFileSync(join(setState, 'workers', `${key}.findings.jsonl`), `${JSON.stringify({ ticket: key, round, reviewer: 'self', head: sha, review_run: run, seats: Object.entries(ran).map(([role, model]) => ({ role, surviving: 0, model })) })}\n`, { flag: 'a' });
+  };
+  const OPUS = 'claude-opus-5-6', SONNET = 'claude-sonnet-5-6', trio = ['tests', 'simplicity', 'correctness', 'codex'];
+  const first = [['tests', 'P0', 'f1.js:3'], ['correctness', 'P1', 'app/(shop)/page.js:30'], ['simplicity', 'P1', 'app/(shop)/page.js:29', 'DUPLICATE', { duplicate_of: 'F2' }],
+    ['simplicity', 'P2', 'f1.js:3', 'DUPLICATE', { duplicate_of: 'F1' }], ['tests', 'P1', 'f1.js:2', 'REJECTED'], ['tests', 'P1', 'f1.js:2', 'UNREFUTED'], ['tests', 'P2', 'f1.js:1'], ['codex', 'P1', 'f1.js:4'], ['gone', 'P1', 'f1.js:5']];
+  kept('T-1', 'r1', m1.reviewed, trio, first, { ran: { tests: OPUS, simplicity: OPUS, correctness: SONNET, codex: null } });
+  cpSync(join(setState, 'reviews', 'T-1', 'desk-review-results-r1.json'), join(setState, 'reviews', 'T-1', 'desk-review-results-r1-accepted.json'));
+  kept('T-1', 'r2', m1.reviewed, trio, [['simplicity', 'P1', 'f1.js:2']], { ran: { simplicity: OPUS }, round: 2 });
+  kept('T-2', 'r1', GONE, trio, [['tests', 'P0', 'f2.js:1']], { ran: { tests: OPUS } });
+  kept('T-5', 'r1', m5.reviewed, trio, [['tests', 'P0', 'f5.js:6']], { ran: { tests: OPUS } });
+  kept('T-8', 'r1', m8.reviewed, trio, [['tests', 'P0', 'f8.js:1'], ['simplicity', 'P1', 'f8.js:2']]);
+  kept('T-10', 'r1', m10.reviewed, trio, [['tests', 'P0', 'f10.js:1', 'CONFIRMED', { title: undefined }]], { ran: { tests: OPUS } });
+  // No findings line: one reviewer's model is in the worker's log, and the other's two runs name theirs.
+  kept('T-11', 'r1', m11.reviewed, ['simplicity', 'tests-opus:opus', 'tests-sonnet:sonnet'], [['simplicity', 'P1', 'f11.js:1'], ['tests-opus', 'P1', 'f11.js:2']]);
+  mkdirSync(join(setState, 'logs'));
+  writeFileSync(join(setState, 'logs', 'T-11.log'), [
+    { type: 'assistant', message: { id: 'a', model: 'claude-haiku-5-5', usage: {}, content: [{ type: 'tool_use', id: 'call', name: 'Agent', input: { description: 'desk-review r1 simplicity' } }] } },
+    { type: 'assistant', parent_tool_use_id: 'call', message: { id: 'b', model: OPUS, usage: { input_tokens: 1, output_tokens: 1 }, content: [] } },
   ].map((l) => `${JSON.stringify(l)}\n`).join(''));
   const BUILD = join(dirname(SCRIPT), 'finder-set.mjs');
   const built = join(F, 'built.json');
@@ -706,21 +774,28 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   t('DS-2041 AC1 the set is built', sb.status, 0);
   tj('DS-2041 AC1 from one read of the merged PRs', read(join(F, 'gh.jsonl')).map((a) => [a[0], a[1], a[a.indexOf('--limit') + 1]]), [['pr', 'list', '9']]);
   const set = existsSync(built) ? loadEvalFile(built) : { prs: [], rule: null };
-  tj('DS-2041 AC1 a flagged PR carries its confirmed P0s and P1s, with its reviewed head and base in full', set.prs[0], { id: 'pr-1', pr: 1, title: 'title 1', description: 'What it does.', base: m1.from, head: m1.reviewed,
-    known: [{ id: 'k1', severity: 'P0', file: 'f1.js', line: 3, title: '`f()` breaks, P0 number 2. It should not.' }, { id: 'k2', severity: 'P1', file: 'app/(shop)/page.js', line: 30, title: '`f()` breaks, P1 number 3. It should not.' },
-      { id: 'k3', severity: 'P1', file: 'app/(shop)/page.js', line: 30, title: '`f()` breaks, P1 number 4. It should not.' }] });
-  tj('DS-2041 AC1 with a clean PR beside it, and a missed finding whose severity and line are confirmed in the misses slice', set.prs.slice(1).map((p) => [p.id, p.slice ?? null, p.base, p.head, p.known]),
+  const ran = (reviewer, model) => ({ reviewer, model });
+  tj('DS-2147 AC1 each confirmed P0 and P1 of a review round is listed under every reviewer that raised it as one, and the model that ran on', set.prs.find((p) => p.id === 'pr-1'), { id: 'pr-1', pr: 1, title: 'title 1', description: 'What it does.', base: m1.from, head: m1.reviewed,
+    known: [{ id: 'k1', severity: 'P0', file: 'f1.js', line: 3, title: 'bug 1 of r1', found_by: [ran('tests', OPUS)] }, { id: 'k2', severity: 'P1', file: 'app/(shop)/page.js', line: 30, title: 'bug 2 of r1', found_by: [ran('correctness', SONNET), ran('simplicity', OPUS)] },
+      { id: 'k3', severity: 'P1', file: 'f1.js', line: 4, title: 'bug 8 of r1', found_by: [ran('codex', 'codex')] }] });
+  tj('DS-2147 AC1 a later round of the same PR is an entry of its own, and a copy of a round is not', set.prs.filter((p) => p.pr === 1).map((p) => [p.id, p.known.map((k) => k.title).join()]), [['pr-1', 'bug 1 of r1,bug 2 of r1,bug 8 of r1'], ['pr-1-r2', 'bug 1 of r2']]);
+  tj('DS-2147 AC1 a model the findings log does not hold is read from the results file, else the worker\'s log', set.prs.find((p) => p.pr === 11)?.known.map((k) => k.found_by), [[ran('simplicity', OPUS)], [ran('tests', 'opus')]]);
+  tj('DS-2147 AC2 a bug found on another model, or by another reviewer, is not one of a reviewer\'s own', ['simplicity', 'mira-playwright-expert', 'lena-code-reviewer'].map((seat) => ownPrs(set.prs, seat).map((p) => p.id).join()), ['pr-11,pr-1', 'pr-11,pr-1', '']);
+  tj('DS-2041 AC1 with a clean PR beside it, and a missed finding whose severity and line are confirmed in the misses slice', set.prs.filter((p) => ![1, 11].includes(p.pr)).map((p) => [p.id, p.slice ?? null, p.base, p.head, p.known]),
     [['pr-3', null, m3.from, m3.reviewed, []], ['pr-6-miss', 'misses', m6.from, m6.reviewed, [{ id: 'm1', severity: 'P1', file: 'f6.js', line: 2, title: 'f6.js:2 **P1** a missed bug' }]]]);
   tj('DS-2041 AC1 and the pass rule of the README\'s example', set.rule, { min_recall: 0.8, max_false_positive_share: 0.2 });
   const left = sb.stdout.split('\n').filter((l) => l.startsWith('left out: '));
   t('DS-2041 AC2 a PR whose commits cannot be found is left out and named, flagged or clean', ['2', '7'].every((n) => left.includes(`left out: #${n}: its reviewed commit ${GONE} is not in this checkout`)), true);
-  tj('DS-2041 AC1 so is one whose findings are unconfirmed, at no line of its head, not described, or not all listed', left.filter((l) => /#(4|5|8|10|99):/.test(l)).sort(), [
-    'left out: #10: its review does not say what its finding at f10.js:1 is',
-    'left out: #4: its review left a finding unrefuted', `left out: #5: its review's finding at f5.js:6 is at no line of ${m5.reviewed}`,
-    'left out: #8: its review counts 2 and 0 P0s and P1s, and its checks line lists 1 and 0', 'left out: #99: its review missed a finding, and it is not among the merged PRs read']);
-  tj('DS-2041 AC2 the file names them too', JSON.parse(readFileSync(built, 'utf8')).left_out.map((l) => l.pr).sort((a, b) => a - b), [2, 4, 5, 7, 8, 10, 99]);
+  const NO_REVIEWER = 'its review does not say which reviewer raised it', NO_MODEL = 'its review does not say which model the reviewer that raised it ran on';
+  tj('DS-2147 AC3 so is a bug at no line of its head, not described, or whose review does not say which reviewer or model raised it', left.filter((l) => /#(1|4|5|8|10|99):/.test(l)).sort(), [
+    'left out: #10: its review does not say what its finding at f10.js:1 is', `left out: #1: ${NO_REVIEWER}`,
+    `left out: #4: 3 bugs: ${NO_REVIEWER}`, `left out: #5: its review's finding at f5.js:6 is at no line of ${m5.reviewed}`,
+    `left out: #8: 2 bugs: ${NO_MODEL}`, 'left out: #99: its review missed a finding, and it is not among the merged PRs read']);
+  tj('DS-2147 AC3 the bugs are counted under each reason, in the output and in the file', [sb.stdout.split('\n').filter((l) => l.startsWith('bugs left out: ')), JSON.parse(readFileSync(built, 'utf8')).left_out_bugs],
+    [[`bugs left out: 4: ${NO_REVIEWER}`, `bugs left out: 2: ${NO_MODEL}`], { [NO_REVIEWER]: 4, [NO_MODEL]: 2 }]);
+  tj('DS-2041 AC2 the file names them too', JSON.parse(readFileSync(built, 'utf8')).left_out.map((l) => l.pr).sort((a, b) => a - b), [1, 2, 4, 5, 7, 8, 10, 99]);
   const onSet = finders(['--eval', built, '--repo', setRepo, '--seat', 'lena-code-reviewer=opus', '--out', join(F, 'out-set')]);
-  t('DS-2041 AC1 the finder eval runs on the built set', [onSet.status, read(flog).filter((c) => c.args.includes('lena-code-reviewer')).map((c) => c.head).sort().join() === [m1, m3, m6].map((m) => m.reviewed).sort().join()].join(), '0,true');
+  t('DS-2041 AC1 the finder eval runs on the built set', [onSet.status, read(flog).filter((c) => c.args.includes('lena-code-reviewer')).map((c) => c.head).sort().join() === [m1, m3, m6, m11].map((m) => m.reviewed).sort().join()].join(), '0,true');
   t('DS-2041 a build with no --out is refused', [build([]).status, /--out is required/.test(build([]).stderr)].join(), '2,true');
 
   // The committed set.

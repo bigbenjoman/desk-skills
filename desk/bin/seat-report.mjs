@@ -16,7 +16,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { roundRows } from './findings.mjs';
-import { seatScore } from './finder-eval.mjs';
+import { givenPrs, seatScore } from './finder-eval.mjs';
 import { REVIEW_ROLES } from './worker-agents.mjs';
 
 export const MIN_REVIEWS = 20;
@@ -70,7 +70,7 @@ export function replayRecall(path) {
   const out = new Map();
   for (const s of run.seats) {
     const role = REVIEW_ROLES[s.seat] ?? s.seat;
-    const sc = seatScore(run.picked.main, run.results[s.label] ?? {});
+    const sc = seatScore(givenPrs(run, s.label), run.results[s.label] ?? {});
     out.set(role, [...(out.get(role) ?? []), { label: s.label, hits: sc.hits, known: sc.known, recall: sc.recall, unfinished: sc.unfinished.length }]);
   }
   return { file, evalFile: run.evalFile ?? null, recall: out };

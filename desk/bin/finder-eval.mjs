@@ -5,7 +5,7 @@
 //   node skill-eval.mjs --finders --eval <evals/finders/x.json> --repo <checkout> --seat <spec> [--seat <spec>]…
 //                       --max-budget-usd <usd> [--total-budget-usd <usd>] [--seed <s>] [--sample <n>]
 //                       [--out <dir>] [--timeout <seconds>] [--refuter-model <model>|codex] [--providers <file>]
-//                       [--compare-reading | --compare-models]
+//                       [--compare-reading | --compare-models [--last-run <results.json>] [--pair-usd <usd>]]
 //
 // A seat is one of:
 //   <agent>=<model>[:<effort>]           a Claude finder seat (worker-agents.mjs REVIEW_AGENTS, Bea and Ada
@@ -29,9 +29,10 @@
 //   {"pass_rule": {"min_recall": 0.8, "max_false_positive_share": 0.2},
 //    "seed": "<optional default seed>",
 //    "prs": [{"id", "pr"?, "title"?, "base": <sha>, "head": <sha>, "slice"?: "misses",
-//             "known": [{"id", "severity": "P0"|"P1", "file", "line", "title": "<what the bug is>"}]}]}
+//             "known": [{"id", "severity": "P0"|"P1", "file", "line", "title": "<what the bug is>",
+//                        "found_by"?: [{"reviewer": "<role>", "model"}]}]}]}
 // An eval file with no pass_rule is refused before any run. The main set is every PR with a known
-// finding and as many clean PRs (no known finding; all of them when there are fewer), at most --sample
+// finding, at the first of its entries that has one, and as many clean PRs (no known finding; all of them when there are fewer), at most --sample
 // of each, drawn by the seed (bench-replay.mjs sampleOf); the report names the rest. The same seed picks the same PRs in the same order. PRs with "slice": "misses" (a finding desk's review
 // missed and the outside reviewer later confirmed, review-misses.mjs) are scored apart from it.
 //
@@ -58,8 +59,14 @@
 // either run not finished is left out of the comparison and counted. The live prompt never holds READ_LESS.
 //
 // --compare-models runs each seat, named on opus, on Opus and on Sonnet in the same pairs, the same in all else.
-// Each seat passes or not alone: it passes where Opus confirmed a known bug in MIN_PAIRS finished pairs or more
-// and Sonnet missed none of those bugs. The report gives the model version, effort and instructions of each.
+// A seat's pairs are the PRs holding a known bug its own reviewer found on Opus (`found_by`, ownPrs), and clean
+// ones; it replays no misses PR. Each seat passes or not alone: it passes where Opus confirmed one of those bugs in
+// MIN_PAIRS finished pairs or more and Sonnet missed no known bug Opus confirmed. The report gives the model version, effort and instructions of each.
+// It starts only where it can reach a verdict (verdictFault): each seat has MIN_PAIRS such PRs in the --repo checkout,
+// and the whole-run budget fits MIN_PAIRS pairs of each at what a pair last cost. That is read from --last-run's
+// results.json, else from the newest one a `levers replay` event of the --repo repo names; for a seat with neither,
+// --pair-usd is the person's estimate. The budget goes to those MIN_PAIRS pairs first, then to the seat's other
+// PRs, then to the clean ones.
 //
 // <out>/report.md and <out>/results.json hold the report, which is also printed.
 import { claudeHold } from './worker-policy.mjs';
@@ -73,11 +80,13 @@ import { isMain } from './is-main.mjs';
 import { FILE_SAFE, USD, claudeArgs, needModel, readFamilyRun, readRun } from './skill-eval.mjs';
 import { reviewBar, reviewParts, seatBrief, tracingRule } from './bench-arm2.mjs';
 import { filesRead, parseFindings } from './seat-answer.mjs';
-import { REVIEW_AGENTS, buildAgents, parseAgent } from './worker-agents.mjs';
+import { REVIEW_AGENTS, REVIEW_ROLES, buildAgents, parseAgent } from './worker-agents.mjs';
+import { claudeModel } from './claude-policy.mjs';
+import { read as readLevers } from './lever-log.mjs';
 import { sampleOf } from './bench-replay.mjs';
 import { armEnv, armOrder, fixedCall } from './bench.mjs';
 import { endpointEnv, endpointOf, loadProviders, loginReach, proxyCommand, providersPath } from './bench-endpoint.mjs';
-import { EFFORTS, childRepoEnv, skillsDir } from './desk-env.mjs';
+import { EFFORTS, childRepoEnv, ownerRepoFromUrl, skillsDir, slugOf } from './desk-env.mjs';
 import { credentialDenies } from './worker-endpoint.mjs';
 import { splitModel } from './endpoint-subscriptions.mjs';
 import { plural } from './page-words.mjs';
@@ -100,13 +109,14 @@ export const LINE_SLACK = 10;
 export const SEVERE = Object.freeze(['P0', 'P1']);
 // The one paragraph the shorter version of a seat's prompt adds.
 const READ_LESS = 'Read the diff and the changed files; open another file only to prove or disprove a specific claim. The rule above on a value an API or server state sets still holds: read where that value is set.';
-const MIN_PAIRS = 20;
+export const MIN_PAIRS = 20;
+const MODELS = '--compare-models';
 const RULE_KEYS = Object.freeze(['min_recall', 'max_false_positive_share']);
 const DEFAULT_TOTAL_USD = 20;
 const SHA = /^[0-9a-f]{7,40}$/;
 const READ_TOOLS = 'Read,Grep,Glob,Bash';
 const ALLOWED = 'Read,Grep,Glob,Bash(git diff:*),Bash(git grep:*),Bash(git show:*),Bash(git log:*)';
-const USAGE = 'usage: skill-eval.mjs --finders --eval <file.json> --repo <checkout> --seat <spec> [--seat <spec>]… --max-budget-usd <usd> [--total-budget-usd <usd>] [--seed <s>] [--sample <n>] [--out <dir>] [--timeout <seconds>] [--refuter-model <model>|codex] [--providers <file>] [--compare-reading | --compare-models]';
+const USAGE = 'usage: skill-eval.mjs --finders --eval <file.json> --repo <checkout> --seat <spec> [--seat <spec>]… --max-budget-usd <usd> [--total-budget-usd <usd>] [--seed <s>] [--sample <n>] [--out <dir>] [--timeout <seconds>] [--refuter-model <model>|codex] [--providers <file>] [--compare-reading | --compare-models [--last-run <results.json>] [--pair-usd <usd>]]';
 
 // One --seat spec. Throws, naming it, on a seat or effort desk does not know.
 export function parseSeat(spec) {
@@ -126,8 +136,8 @@ export function parseSeat(spec) {
 // Each comparison's second run of a seat, which `pairOf` ties to the first.
 const COMPARE = Object.freeze({
   '--compare-reading': (s) => ({ ...s, label: `${s.label} (shorter)`, pairOf: s.label, shorter: true }),
-  '--compare-models': (s) => {
-    if (s.model !== 'opus') throw new Error(`--compare-models runs each seat on Opus and on Sonnet: name it ${s.seat}=opus, not ${s.label}`);
+  [MODELS]: (s) => {
+    if (s.model !== 'opus') throw new Error(`${MODELS} runs each seat on Opus and on Sonnet: name it ${s.seat}=opus, not ${s.label}`);
     return { ...s, model: 'sonnet', label: `${s.seat}@sonnet:${s.effort}`, pairOf: s.label };
   },
 });
@@ -136,7 +146,7 @@ const COMPARE = Object.freeze({
 export function parseArgs(argv) {
   const o = { seats: [], total: String(DEFAULT_TOTAL_USD), timeout: '1200', refuterModel: 'opus' };
   const names = { '--eval': 'eval', '--repo': 'repo', '--max-budget-usd': 'budget', '--total-budget-usd': 'total', '--seed': 'seed', '--sample': 'sample',
-    '--out': 'out', '--timeout': 'timeout', '--refuter-model': 'refuterModel', '--providers': 'providers' };
+    '--out': 'out', '--timeout': 'timeout', '--refuter-model': 'refuterModel', '--providers': 'providers', '--last-run': 'lastRun', '--pair-usd': 'pairUsd' };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--finders') continue;
     if (Object.hasOwn(COMPARE, argv[i])) {
@@ -150,7 +160,7 @@ export function parseArgs(argv) {
     if (key === 'seat') o.seats.push(argv[++i]); else o[key] = argv[++i];
   }
   if (o.budget == null) throw new Error('refusing to start: --max-budget-usd <usd> is required (the spend ceiling for each claude run)');
-  for (const [flag, v] of [['--max-budget-usd', o.budget], ['--total-budget-usd', o.total]]) {
+  for (const [flag, v] of [['--max-budget-usd', o.budget], ['--total-budget-usd', o.total], ...(o.pairUsd == null ? [] : [['--pair-usd', o.pairUsd]])]) {
     if (!USD.test(v) || !(Number(v) > 0)) throw new Error(`${flag} must be a positive number of USD, not ${v}`);
   }
   if (Number(o.budget) > Number(o.total)) throw new Error(`--total-budget-usd ${o.total} cannot fit one run at --max-budget-usd ${o.budget}`);
@@ -160,6 +170,8 @@ export function parseArgs(argv) {
   for (const [flag, v] of [['--timeout', o.timeout], ...(o.sample == null ? [] : [['--sample', o.sample]])]) {
     if (!/^\d+$/.test(String(v)) || !(Number(v) > 0)) throw new Error(`${flag} must be a positive whole number, not ${v}`);
   }
+  for (const [flag, v] of [['--last-run', o.lastRun], ['--pair-usd', o.pairUsd]]) if (v != null && o.compare !== MODELS) throw new Error(`${flag} is for ${MODELS} alone`);
+  if (o.compare === MODELS && o.sample != null && Number(o.sample) < MIN_PAIRS) throw new Error(`--sample ${o.sample} is too few for ${MODELS}: a reviewer needs ${MIN_PAIRS} PRs holding a bug it found`);
   const seats = o.seats.map(parseSeat);
   const dup = seats.find((s, i) => seats.findIndex((x) => x.label === s.label) !== i);
   if (dup) throw new Error(`seat ${dup.label} is named twice`);
@@ -199,6 +211,7 @@ export function loadEvalFile(file) {
       if (!SEVERE.includes(k.severity)) throw new Error(`PR ${p.id} finding ${k.id}: severity must be P0 or P1`);
       if (typeof k.file !== 'string' || !k.file || !Number.isInteger(k.line) || k.line < 1) throw new Error(`PR ${p.id} finding ${k.id}: needs a file and a line`);
       if (typeof k.title !== 'string' || !k.title.trim()) throw new Error(`PR ${p.id} finding ${k.id}: needs a title saying what the bug is, which the refuter compares a finding with`);
+      if (k.found_by != null && !(Array.isArray(k.found_by) && k.found_by.every((f) => [f?.reviewer, f?.model].every((v) => typeof v === 'string' && v)))) throw new Error(`PR ${p.id} finding ${k.id}: found_by must list each reviewer that found it as {reviewer, model}`);
     }
     if (p.slice === 'misses' && !p.known.length) throw new Error(`PR ${p.id}: a misses PR needs the finding its review missed`);
   }
@@ -206,12 +219,15 @@ export function loadEvalFile(file) {
   return { rule, prs, seed: data.seed == null ? null : String(data.seed), asks: data.house_asks ?? null, learned: data.learned_checks ?? null };
 }
 
+// The first of `prs` for each PR: a set can hold one PR at the commit of each review that found a bug in it.
+const oncePerPr = (prs) => prs.filter((p, i) => p.pr == null || prs.findIndex((x) => x.pr === p.pr) === i);
+
 // The PRs a run replays, in order: every PR with a known finding and as many clean PRs (at most `sample`
 // of each), and every misses PR, each drawn by the seed. `leftOut` is the rest of the main set.
 // -> { main, misses, leftOut }
 export function pickPrs(prs, seed, sample = null) {
   const main = prs.filter((p) => p.slice !== 'misses');
-  const flagged = main.filter((p) => p.known.length);
+  const flagged = oncePerPr(main.filter((p) => p.known.length));
   const clean = main.filter((p) => !p.known.length);
   if (!flagged.length || !clean.length) throw new Error(`the replay set needs at least one PR with a known P0 or P1 finding and one clean PR (it has ${flagged.length} and ${clean.length})`);
   const n = Math.min(flagged.length, sample ?? Infinity);
@@ -219,6 +235,79 @@ export function pickPrs(prs, seed, sample = null) {
   const misses = prs.filter((p) => p.slice === 'misses');
   const ids = new Set(picked.map((p) => p.id));
   return { main: sampleOf(picked, picked.length, seed, 'main'), misses: sampleOf(misses, misses.length, seed, 'misses'), leftOut: main.filter((p) => !ids.has(p.id)) };
+}
+
+// ---- a model comparison's PRs and cost -----------------------------------------------------------
+// The role a seat's findings are kept under in a review.
+export const roleOf = (seat) => REVIEW_ROLES[seat] ?? seat;
+// Whether `seat`'s reviewer, running on Opus, found known bug `k`.
+const foundBy = (seat) => (k) => (k.found_by ?? []).some((f) => f.reviewer === roleOf(seat) && claudeModel(f.model) === 'opus');
+// The main set's PRs holding a bug `seat`'s reviewer found on Opus, each once.
+export const ownPrs = (prs, seat) => oncePerPr(prs.filter((p) => p.slice !== 'misses' && p.known.some(foundBy(seat))));
+
+// The PRs a model comparison replays for `names` (seat names), and the order it runs them in: MIN_PAIRS of each
+// seat's own (ownPrs), then the rest of them, then as many clean PRs as the seat with most has, for every seat.
+// Each list, at most `sample` long, is drawn by the seed.
+// -> { main, misses: [], leftOut, plan: [{ pr, names: [seat] }] }
+export function pickOwn(prs, names, seed, sample = null) {
+  const draw = (list, n, type) => sampleOf(list, Math.min(n, list.length, sample ?? Infinity), seed, type);
+  const own = names.map((name) => ({ name, prs: draw(ownPrs(prs, name), Infinity, `own:${name}`) }));
+  const clean = draw(prs.filter((p) => p.slice !== 'misses' && !p.known.length), Math.max(...own.map((o) => o.prs.length)), 'clean');
+  const turns = (lists) => {
+    const all = [...new Set(lists.flatMap((l) => l.prs))];
+    return sampleOf(all, all.length, seed, 'main').map((pr) => ({ pr, names: lists.filter((l) => l.prs.includes(pr)).map((l) => l.name) }));
+  };
+  const plan = [
+    ...turns(own.map((o) => ({ ...o, prs: o.prs.slice(0, MIN_PAIRS) }))), // cut-ok: a list
+    ...turns(own.map((o) => ({ ...o, prs: o.prs.slice(MIN_PAIRS) }))),
+    ...turns(names.map((name) => ({ name, prs: clean }))),
+  ];
+  const main = [...new Set(plan.map((t) => t.pr))];
+  return { main, misses: [], leftOut: prs.filter((p) => !main.includes(p)), plan };
+}
+
+// What a finished pair of `seat` cost in a comparison's results.json, or null where it holds none. The refuter's
+// share is left out where this run's refuter, Codex, is not metered; where that run's was Codex it is unknown, and
+// the figure is the two reviewer runs' alone.
+function pairCostIn(data, seat, byCodex) {
+  const m = data?.compare === MODELS && Array.isArray(data.models) ? data.models.find((x) => x?.seat === seat) : null;
+  if (!(m?.pairs > 0)) return null;
+  const usd = [m.opus, m.sonnet].reduce((n, s) => n + Number(s?.cost) + (byCodex ? 0 : Number(s?.refuterCost ?? 0)), 0) / m.pairs;
+  return usd > 0 && Number.isFinite(usd) ? usd : null;
+}
+
+// What a pair of `seat` last cost, and where that was read, or null with none recorded.  -> { usd, from } | null
+function lastPairCost(seat, { lastRun, repo, byCodex }) {
+  const fromFile = (file) => { const usd = pairCostIn(JSON.parse(readFileSync(file, 'utf8')), seat, byCodex); return usd == null ? null : { usd, from: file }; };
+  if (lastRun) {
+    try { const got = fromFile(lastRun); if (got) return got; } catch (e) { throw new Error(`cannot read --last-run ${lastRun}: ${e.message}`); }
+  }
+  const owner = ownerRepoFromUrl(git(repo, 'remote', 'get-url', 'origin').stdout.trim());
+  const files = owner ? readLevers(slugOf(owner), { kinds: ['replay'] }).events.filter((e) => e.reviewer === roleOf(seat)).map((e) => e.evidence_file) : [];
+  // A results file since deleted says nothing, so the one recorded before it stands.
+  for (const file of files.reverse()) { try { const got = fromFile(file); if (got) return got; } catch { /* gone */ } }
+  return null;
+}
+
+const money = (n) => `$${n.toFixed(2)}`;
+
+// Why a model comparison of `names` cannot reach a verdict, or null. `prs` are the eval file's and `held` whether
+// the checkout holds one's commits.
+function verdictFault(names, prs, held, { repo, byCodex, budget, total, lastRun, pairUsd }, log) {
+  const short = names.flatMap((name) => {
+    const has = ownPrs(prs.filter(held), name).length, gone = ownPrs(prs, name).length - has;
+    return has >= MIN_PAIRS ? [] : [`${name} has ${plural(has, 'PR')} holding a bug it found on Opus${gone ? ` (and ${gone} more whose commits this checkout does not hold)` : ''} and needs ${MIN_PAIRS}: ${MIN_PAIRS - has} more`];
+  });
+  if (short.length) return short.join('; ');
+  const costs = names.map((name) => ({ name, ...(lastPairCost(name, { lastRun, repo, byCodex }) ?? (pairUsd == null ? { usd: null } : { usd: Number(pairUsd), from: 'the --pair-usd estimate' })) }));
+  const unknown = costs.filter((c) => c.usd == null).map((c) => c.name);
+  if (unknown.length) return `the cost of a pair is unknown for ${unknown.join(' and ')}, as no comparison of it is recorded: give an estimate with --pair-usd <usd>, or a past run's file with --last-run <results.json>`;
+  const least = costs.reduce((n, c) => n + MIN_PAIRS * c.usd, 0);
+  // The last pair starts only while both its runs fit at their cap, and its refuter's call only while one more does.
+  const cap = least + Math.max(budget, 2 * budget - Math.min(...costs.map((c) => c.usd)));
+  const each = costs.map((c) => `${c.name} ${MIN_PAIRS} at ${money(c.usd)}, from ${c.from}`).join('; ');
+  if (total + 1e-9 >= cap) { log(`a verdict costs at least ${money(least)}: ${each}`); return null; }
+  return `--total-budget-usd ${total} is too small for a verdict: ${MIN_PAIRS} pairs of each reviewer cost at least ${money(least)} (${each}), and the cap must be at least ${money(Math.ceil(cap * 100 - 1e-6) / 100)}, as a run starts only while its ${money(budget)} cap still fits`;
 }
 
 // ---- the prompts ---------------------------------------------------------------------------------
@@ -308,6 +397,9 @@ export function anchored(wt, f) {
 }
 
 // ---- scoring -------------------------------------------------------------------------------------
+// The main set's PRs a finished `run` gave the seat `label`: in a model comparison, not every one.
+export const givenPrs = (run, label) => (run.compare === MODELS ? run.picked.main.filter((p) => run.results[label]?.[p.id]) : run.picked.main);
+
 // One seat's figures over a slice's PRs.  runs: { [prId]: run }.
 export function seatScore(prs, runs) {
   let known = 0, hits = 0, fps = 0, fpPrs = 0, finished = 0;
@@ -359,9 +451,10 @@ export function uniqueFinds(prs, results, labels) {
 // A comparison's pairs, a seat's first and second run (COMPARE); none without one.
 const pairsOf = (seats) => seats.filter((s) => s.pairOf).map((s) => [seats.find((c) => c.label === s.pairOf), s]);
 
-// One pair over the PRs both its seats finished: those PRs, how many were left out, and each seat's figures there.
-// A figure some run does not report (cache writes, a Codex refuter's cost) is null.
-function pairFigures(pair, prs, results) {
+// One pair over the PRs both its seats finished, of those it was given: those PRs, how many were left out, and each
+// seat's figures there. A figure some run does not report (cache writes, a Codex refuter's cost) is null.
+function pairFigures(pair, all, results) {
+  const prs = all.filter((p) => pair.some((s) => results[s.label][p.id]));
   const done = prs.filter((p) => pair.every((s) => results[s.label][p.id]?.status === 'ok'));
   const sides = pair.map((s) => {
     const runs = done.map((p) => results[s.label][p.id]), score = seatScore(done, results[s.label]);
@@ -405,13 +498,13 @@ function readingSection(figures) {
 const ranOn = (runs, key = 'ran') => [...new Set(Object.values(runs).map((r) => r[key]).filter(Boolean))].join(', ') || 'not reported';
 
 // One reviewer's figures on Opus and on Sonnet over the PRs both finished, each known bug Sonnet alone missed,
-// and whether it passed. `judged` is the finished pairs in which Opus confirmed a known bug.
+// and whether it passed. `judged` is the finished pairs in which Opus confirmed a bug that reviewer had found.
 function modelFigures([opus, sonnet], prs, results) {
   const { done, unfinished, known, sides } = pairFigures([opus, sonnet], prs, results);
   const hits = (s, p) => results[s.label][p.id].hits;
-  const judged = done.filter((p) => hits(opus, p).length).length;
+  const judged = done.filter((p) => p.known.some((k) => foundBy(opus.seat)(k) && hits(opus, p).includes(k.id))).length;
   const missed = done.flatMap((p) => p.known.filter((k) => hits(opus, p).includes(k.id) && !hits(sonnet, p).includes(k.id)).map((k) => ({ pr: p.id, ...k })));
-  const why = [...(judged < MIN_PAIRS ? [`too few to judge: Opus confirmed a known bug in ${plural(judged, 'finished pair')}, and a reviewer needs ${MIN_PAIRS}`] : []),
+  const why = [...(judged < MIN_PAIRS ? [`too few to judge: Opus confirmed a bug the reviewer had found in ${plural(judged, 'finished pair')}, and a reviewer needs ${MIN_PAIRS}`] : []),
     ...(missed.length ? [`Sonnet alone missed ${plural(missed.length, 'known bug')}`] : [])];
   return { seat: opus.seat, effort: opus.effort, version: opus.version, refuter: ranOn([opus, sonnet].flatMap((s) => Object.values(results[s.label])), 'refuterRan'),
     pairs: done.length, unfinished, known, judged, missed, passed: !why.length, why,
@@ -420,10 +513,10 @@ function modelFigures([opus, sonnet], prs, results) {
 
 function modelsSection(figures) {
   return ['## Model comparison', '',
-    `Each reviewer ran on each PR once on Opus and once on Sonnet, with the same brief, instructions, effort and refuter; the seed drew which went first. A reviewer passes where Opus confirmed a known P0 or P1 in at least ${MIN_PAIRS} finished pairs and Sonnet missed none that Opus confirmed. Each is judged alone, and not by the pass rule above.`, '',
+    `Each reviewer ran once on Opus and once on Sonnet on each PR holding a P0 or P1 it had itself found on Opus in a past review, and on clean PRs, with the same brief, instructions, effort and refuter; the seed drew which went first. A reviewer passes where Opus confirmed a bug it had found in at least ${MIN_PAIRS} finished pairs and Sonnet missed no known P0 or P1 that Opus confirmed. Each is judged alone, and not by the pass rule above.`, '',
     ...figures.flatMap((f) => [`### ${f.seat}: ${f.passed ? 'passed' : 'not passed'}`, '',
       ...(f.why.length ? [`Not passed: ${f.why.join('; ')}.`, ''] : []),
-      `${plural(f.pairs, 'finished pair')}, ${f.judged} in which Opus confirmed a known P0 or P1. ${plural(f.unfinished, 'unfinished pair')} left out of the comparison.`, '',
+      `${plural(f.pairs, 'finished pair')}, ${f.judged} in which Opus confirmed a bug the reviewer had found. ${plural(f.unfinished, 'unfinished pair')} left out of the comparison.`, '',
       `Effort ${f.effort} · instructions ${f.version} · refuter ${f.refuter}.`, '',
       '| Model | Known P0/P1 confirmed | New confirmed findings | Rejected findings | Cost | Refuter cost |', '|---|---|---|---|---|---|',
       ...['opus', 'sonnet'].map((m) => `| ${cell(f[m].ran)} | ${f[m].found}/${f.known} | ${f[m].confirmed} | ${f[m].refuted} | $${f[m].cost.toFixed(2)} | ${refuterUsd(f[m])} |`), '',
@@ -457,7 +550,7 @@ export function renderReport(run) {
     '| Seat | Recall of known P0/P1 (95% CI) | False positives after refutation | PRs with a false positive (95% CI) | Pass rule |', '|---|---|---|---|---|'];
   const verdicts = {};
   for (const l of labels) {
-    const s = seatScore(picked.main, results[l]);
+    const s = seatScore(givenPrs(run, l), results[l]);
     const v = applyRule(rule, s);
     verdicts[l] = { ...v, score: s };
     out.push(`| ${l} | ${s.recall == null ? '—' : `${s.hits}/${s.known} ${pct(s.recall)} (${ci(s.recallCi)})`} | ${s.fps} | ${s.finished ? `${s.fpPrs}/${s.finished} ${pct(s.fpShare)} (${ci(s.fpCi)})` : '—'} | **${v.result}**: ${cell(v.why)} |`);
@@ -466,7 +559,7 @@ export function renderReport(run) {
   const uniq = uniqueFinds([...picked.main, ...picked.misses], results, labels);
   for (const l of labels) out.push(`### ${l}`, '', ...(uniq[l].length ? uniq[l].map((u) => `- ${cell(u)}`) : ['None.']), '');
   out.push('## Misses slice', '');
-  if (!picked.misses.length) out.push('No PR in the eval file is in the misses slice.', '');
+  if (!picked.misses.length) out.push(run.compare === MODELS ? 'A model comparison replays none of it.' : 'No PR in the eval file is in the misses slice.', '');
   else {
     out.push('PRs whose review missed a finding later confirmed, scored apart from the main set and not judged by the pass rule: ' + picked.misses.map((p) => p.id).join(', '), '',
       '| Seat | Recall of the missed findings (95% CI) | False positives after refutation |', '|---|---|---|');
@@ -477,7 +570,7 @@ export function renderReport(run) {
     out.push('');
   }
   const compared = (flag, figures) => (run.compare === flag ? pairsOf(seats).map((pair) => figures(pair, [...picked.main, ...picked.misses], results)) : []);
-  const reading = compared('--compare-reading', readingFigures), models = compared('--compare-models', modelFigures);
+  const reading = compared('--compare-reading', readingFigures), models = compared(MODELS, modelFigures);
   if (reading.length) out.push(...readingSection(reading));
   if (models.length) out.push(...modelsSection(models));
   const notFinished = labels.flatMap((l) => Object.entries(results[l]).filter(([, r]) => r.status !== 'ok').map(([id, r]) => `- ${l} on ${id}: ${r.status}${r.why ? `: ${cell(r.why)}` : ''}`));
@@ -562,9 +655,14 @@ export function runFinderEval(o, log = () => {}) {
   const byCodex = o.refuterModel === CODEX;
   if (!byCodex) needModel(`--refuter-model ${o.refuterModel}`, o.refuterModel);
   const seed = o.seed ?? ev.seed ?? String(Date.now());
-  const picked = pickPrs(ev.prs, seed, o.sample);
   const repo = resolve(o.repo);
   if (git(repo, 'rev-parse', '--git-dir').status !== 0) throw new Error(`--repo ${repo} is not a git checkout`);
+  const hasCommits = (p) => ['base', 'head'].every((k) => git(repo, 'cat-file', '-e', `${p[k]}^{commit}`).status === 0);
+  const names = o.compare === MODELS ? [...new Set(o.seats.map((s) => s.seat))] : null;
+  const fault = names && verdictFault(names, ev.prs, hasCommits, { repo, byCodex, budget: Number(o.budget), total: Number(o.total), lastRun: o.lastRun && resolve(o.lastRun), pairUsd: o.pairUsd }, log);
+  if (fault) throw new Error(`refusing to start: ${fault}`);
+  const { plan: own, ...picked } = names ? pickOwn(ev.prs.filter(hasCommits), names, seed, o.sample) : pickPrs(ev.prs, seed, o.sample);
+  const plan = own ?? [...picked.main, ...picked.misses].map((pr) => ({ pr, names: null }));
   const out = resolve(o.out || `finder-eval-${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')}`);
   mkdirSync(out, { recursive: true });
   // The agents file every Claude session is given, from the repo's .claude/agents and ~/.claude/agents.
@@ -605,11 +703,11 @@ export function runFinderEval(o, log = () => {}) {
   const fits = (runs = 1) => spent + runs * budget <= total + 1e-9;
   const charge = (r) => { spent += r.cost ?? 0; };
   const results = Object.fromEntries(seats.map((s) => [s.label, {}]));
-  for (const pr of [...picked.main, ...picked.misses]) {
+  for (const { pr, names } of plan) {
+    const given = names ? seats.filter((s) => names.includes(s.seat)) : seats;
     const wt = join(out, 'work', pr.id, 'checkout');
-    const missingHead = git(repo, 'cat-file', '-e', `${pr.head}^{commit}`).status !== 0 || git(repo, 'cat-file', '-e', `${pr.base}^{commit}`).status !== 0;
-    if (missingHead || git(repo, 'worktree', 'add', '--detach', '--force', wt, pr.head).status !== 0) {
-      for (const s of seats) results[s.label][pr.id] = { status: 'failed', why: `could not check out ${pr.head} with base ${pr.base} from ${repo}` };
+    if (!hasCommits(pr) || git(repo, 'worktree', 'add', '--detach', '--force', wt, pr.head).status !== 0) {
+      for (const s of given) results[s.label][pr.id] = { status: 'failed', why: `could not check out ${pr.head} with base ${pr.base} from ${repo}` };
       continue;
     }
     try {
@@ -618,8 +716,8 @@ export function runFinderEval(o, log = () => {}) {
       // The repo's own instructions files at head (§5 Repo instructions), named in every seat's prompt.
       const instructions = INSTRUCTION_FILES.filter((f) => git(wt, 'cat-file', '-e', `HEAD:${f}`).status === 0);
       // Each seat's turn, with the other half of its pair where that ran before it.
-      const pairs = pairsOf(seats).map((pair) => armOrder(pair, seed, `${pr.id}:${pair[0].label}`));
-      const turns = pairs.length ? pairs.flatMap(([a, b]) => [[a], [b, a]]) : seats.map((s) => [s]);
+      const pairs = pairsOf(given).map((pair) => armOrder(pair, seed, `${pr.id}:${pair[0].label}`));
+      const turns = pairs.length ? pairs.flatMap(([a, b]) => [[a], [b, a]]) : given.map((s) => [s]);
       for (const [s, before] of turns) {
         if (before && results[before.label][pr.id].status !== 'ok') { results[s.label][pr.id] = { status: 'not run', why: `the other half of its pair, ${before.label}, did not finish` }; continue; }
         const dir = join(out, 'work', pr.id, s.label.replace(/[^A-Za-z0-9._-]/g, '-'));
