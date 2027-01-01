@@ -33,6 +33,7 @@ import { isRealDay } from './machine.mjs';
 import { figureKey, importBenchmarks, isGeneral, readBenchmarks } from './models-benchmarks.mjs';
 import { MAX_BYTES } from './models-catalogue.mjs';
 import { NO_LICENCE, isObject, nameKey, over, text } from './models-common.mjs';
+import { GENERAL_RESULT } from './models-store.mjs';
 import { plural } from './page-words.mjs';
 
 // The one site whose saved readings this takes.
@@ -57,6 +58,8 @@ const seconds = (min) => Number((min * 60).toFixed(3));
 export const dayText = (time) => new Date(time).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' });
 // The start of day `v` in UTC, or null where it is no date.
 const dayStart = (v) => (isRealDay(v) ? `${v}T00:00:00Z` : null);
+// A figure of a result to import, a null value one its source does not give.
+const figure = (metric, value, unit) => ({ metric, value, ...unit, ...(value === null ? { missing: 'not_published' } : {}) });
 
 // ---- the reading -------------------------------------------------------------------------------------------
 const amount = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
@@ -103,10 +106,9 @@ const rowsOf = (data) => resultsOf(data, FIELDS, VALID, (of, r) => ({ harness: o
 // ---- a general reading -------------------------------------------------------------------------------------
 const NAMED = { evaluations: 'general_evaluation', capabilities: 'general_capability' };
 const counted = (v) => amount(v) && v > 0;
-// Results by name, no two names being one, each a number or a gap. One may be below zero.
-const named = (v) => isObject(v) && Object.entries(v).every(([name, x]) => text(name) && (absent(x) || Number.isFinite(x))) && new Set(Object.keys(v).map(nameKey)).size === Object.keys(v).length;
-const GENERAL_VALID = { effort: VALID.effort, index: amount, usd: VALID.usd, minutes: VALID.min, tokens_in: counted, tokens_out: counted, evaluations: named, capabilities: named };
-const figure = (metric, value, unit) => ({ metric, value, ...unit, ...(value === null ? { missing: 'not_published' } : {}) });
+// Results of `metric` by name, no two names being one, each a number or a gap. One may be below zero.
+const named = (metric) => (v) => isObject(v) && Object.entries(v).every(([name, x]) => GENERAL_RESULT.test(`${metric}.${name}`) && (absent(x) || Number.isFinite(x))) && new Set(Object.keys(v).map(nameKey)).size === Object.keys(v).length;
+const GENERAL_VALID = { effort: VALID.effort, index: amount, usd: VALID.usd, minutes: VALID.min, tokens_in: counted, tokens_out: counted, ...Object.fromEntries(Object.entries(NAMED).map(([k, metric]) => [k, named(metric)])) };
 const generalResult = (metric, value) => figure(metric, value, { unit: 'points' });
 // Its results: [{ model, effort, figures }], `figures` as models-benchmarks.mjs takes them.
 const generalRowsOf = (data) => resultsOf(data, ['model', ...Object.keys(GENERAL_VALID)], GENERAL_VALID, (of) => ({ figures: [
@@ -180,7 +182,7 @@ function resultFrom(row, m, was, version, harness) {
   const about = was ? { version: was.version, harness: was.harness, harness_version: was.harness_version, effort: was.effort } : { version, harness, harness_version: null, effort: row.effort };
   return { publisher: m.publisher, release: m.release, basis: 'independent', ...about,
     missing: Object.fromEntries(Object.keys(about).filter((k) => about[k] === null).map((k) => [k, was?.missing[k] ?? 'not_published'])),
-    figures: FIGURES.map(([metric, k, unit]) => ({ metric, value: row[k], ...unit, ...(row[k] === null ? { missing: 'not_published' } : {}), ...(k === 'cost' && row.caveat ? { caveat: true } : {}) })) };
+    figures: FIGURES.map(([metric, k, unit]) => ({ ...figure(metric, row[k], unit), ...(k === 'cost' && row.caveat ? { caveat: true } : {}) })) };
 }
 
 // The source's coding scores and `general` results in force for `owner`, newest first. One a person took out of force says
@@ -274,11 +276,11 @@ export function refreshScores(owner, data, given = {}, { usage, now = Date.now()
   });
 }
 
-// The figures of general row `row`, and those result `was` gives by a name `row` does not, now missing: an import takes
+// The figures of general row `row`, and the named results `was` gives and `row` does not, now missing: an import takes
 // none out, so a name left out of a correction would stand.
 const figuresFrom = (row, was) => {
   const has = new Set(row.figures.map(figureKey));
-  return [...row.figures, ...Object.keys(was?.figures ?? {}).filter((k) => !has.has(k)).map((k) => generalResult(k, null))];
+  return [...row.figures, ...Object.keys(was?.figures ?? {}).filter((k) => GENERAL_RESULT.test(k) && !has.has(k)).map((k) => generalResult(k, null))];
 };
 // Imports general reading `data`, as refreshScores does a coding one.
 //   given: refreshScores', less `version` and `archive`

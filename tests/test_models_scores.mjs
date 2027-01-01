@@ -182,6 +182,13 @@ const valuesOf = (r) => Object.fromEntries(Object.entries(r.figures).map(([k, f]
   t('general a later reading keeps the earlier one', [d.g([GENERAL[0]], { date: '2026-12-25' }).changed, d.general().length, d.of('Glint 3', 'high').figures.general_index.value], [1, 4, 41]);
 }
 {
+  const d = both(), missing = { version: 'not_observed', harness: 'not_applicable', harness_version: 'not_applicable' };
+  importBenchmarks(d.owner, JSON.stringify({ v: 1, source: { url: 'https://artificialanalysis.ai/', licence: 'Example terms', attribution: 'Example Analysis', rights_until: null }, as_of: '2026-12-24T00:00:00Z', models: [],
+    results: [{ publisher: 'Glint', release: 'Glint 3', basis: 'independent', version: null, harness: null, harness_version: null, effort: 'high', missing, figures: [{ metric: 'general_index', value: 30, unit: 'points' }, { metric: 'general_tokens_per_task', value: 70, unit: 'tokens', token_class: 'cache_read' }] }] }), { now: NOW });
+  const before = valuesOf(d.of('Glint 3', 'high')), got = d.g([GENERAL[0]]), now = valuesOf(d.of('Glint 3', 'high'));
+  t('general a result imported with a token count a reading has no field for is still corrected', [before, got.status, got.left, d.general().length, now.general_index, now['general_tokens_per_task.cache_read']], [{ general_index: 30, 'general_tokens_per_task.cache_read': 70 }, 'taken', [], 1, 40, 70]);
+}
+{
   const d = both(), files = d.files();
   const one = (more) => [{ ...GENERAL[0], ...more }], bad = (k, v) => [one({ [k]: v }), {}, `result 1 (Glint 3) has a value that isn't valid, ${k}: ${JSON.stringify(v)}`];
   const cases = {
@@ -195,6 +202,7 @@ const valuesOf = (r) => Object.fromEntries(Object.entries(r.figures).map(([k, f]
     'evaluations in a list': bad('evaluations', [1]),
     'an evaluation in words': bad('evaluations', { 'Quiz Hard': 'good' }),
     'a capability with no name': bad('capabilities', { '': 1 }),
+    'an evaluation whose name is broken over two lines, beside a sound result': [[...one({ evaluations: { 'Quiz\nHard': 1 } }), GENERAL[2]], {}, 'result 1 (Glint 3) has a value that isn\'t valid, evaluations: {"Quiz\\nHard":1}'],
     'one evaluation under two spellings': bad('evaluations', { 'Quiz Hard': 1, 'quiz-hard': 2 }),
     'one result twice': [[GENERAL[0], GENERAL[0]], {}, 'result 2 gives Glint 3 at high a second time'],
     'terms that have ended': [GENERAL, { ...TERMS, rights_until: '2026-12-25' }, 'the usage terms ended on 25 December 2026. Give the ones now in force with --terms'],

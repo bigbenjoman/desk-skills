@@ -62,10 +62,10 @@ function figureFault(f, local) {
   if (!units.includes(f.unit)) return 'invalid_unit';
   if ((f.metric === 'local_total_speed') !== local) return 'run_mismatch';
   if (COSTS.includes(f.metric) ? !/^[A-Z]{3}$/.test(f.currency ?? '') : f.currency != null) return 'invalid_currency';
-  if (TOKEN_COUNTS.includes(f.metric) ?!TOKENS.includes(f.token_class) : f.token_class != null) return 'invalid_token_class';
+  if (TOKEN_COUNTS.includes(f.metric) ? !TOKENS.includes(f.token_class) : f.token_class != null) return 'invalid_token_class';
   if (f.value == null) return MISSING.includes(f.missing) ? null : 'missing_reason';
   if (f.missing != null) return 'missing_reason';
-  if (!Number.isFinite(f.value) || (f.value < 0 && !GENERAL_RESULT.test(f.metric)) || (COSTS.includes(f.metric) &&!Number.isSafeInteger(f.value))) return 'invalid_value';
+  if (!Number.isFinite(f.value) || (f.value < 0 && !GENERAL_RESULT.test(f.metric)) || (COSTS.includes(f.metric) && !Number.isSafeInteger(f.value))) return 'invalid_value';
   return f.value === 0 && NEVER_ZERO.includes(f.metric) ? 'zero_value' : null;
 }
 function resultFault(r, now) {
