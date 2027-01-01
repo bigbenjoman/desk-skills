@@ -547,12 +547,12 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   const head = worktreeHead(wt), state = join(S, 'state'), dir = join(S, 'host');
   const registry = createRegistry([{ id: 'compare-pass', capability: 'read', bins: ['/bin/echo'], params: {}, run: () => ({ bin: '/bin/echo', args: ['{"verdict":"same"}'] }) }]);
   // The pass on one ticket parked on `question`, its queue held here.
-  const pass = (key, question, clears = { kind: 'none' }, { dry = false } = {}) => {
+  const pass = (key, question, clears = { kind: 'none' }, { dry = false, dropped = false } = {}) => {
     const ticket = { key, state: 'parked', lane: 'A', worktree: wt, park: { question, clears_when: clears } };
     const report = { parked: [], clears: [] }, requeued = [];
     const q = (cmd, k, ...fields) => { for (const f of fields) { const [, name, v] = /^park\.(\w+)=(.*)$/s.exec(f); ticket.park[name] = name === 'clears_when' ? JSON.parse(v) : v; } };
     const run = hostActionsRun({ env: { configValues: (id) => (id === 'host-actions' ? ['compare-pass'] : ['none']), permission: () => 'no' }, dir, dry, q, qRun: () => ({ ok: true, out: '' }), report, main: wt, base: () => 'HEAD',
-      slug: 'acme/widgets', ticketText: () => '', isSpine: () => false, ticketNow: () => ticket, requeueWithFixtures: (t, outputs) => { requeued.push(outputs[0].name); }, state, bootMs: 0, registry });
+      slug: 'acme/widgets', ticketText: () => '', isSpine: () => false, ticketNow: () => (dropped ? undefined : ticket), requeueWithFixtures: (t, outputs) => { requeued.push(outputs[0].name); }, state, bootMs: 0, registry });
     return { ticket, report, requeued, run, ask: () => run.requestOf(ticket, question, 'shadow'), step: () => run.step([ticket]) };
   };
   // The texts as the workers of DS-2050, DS-2009 and DS-2046 parked on them.
@@ -612,6 +612,9 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   bare.ticket.park = null;
   bare.step();
   t('DS-2148 a parked ticket with no park recorded is left alone', j([bare.ticket.park, bare.requeued, bare.report]), j([null, [], { parked: [], clears: [] }]));
+  const dropped = pass('HT-7', REAL['DS-2046'], waits('HT-7'), { dropped: true });
+  dropped.step();
+  t('DS-2148 a ticket dropped from the queue since the pass read it is passed over', j([dropped.requeued, dropped.report]), j([[], { parked: [], clears: [] }]));
 }
 
 // DS-1162: the gateway broker makes one capped AI Gateway call with the repo's test key, on input the
