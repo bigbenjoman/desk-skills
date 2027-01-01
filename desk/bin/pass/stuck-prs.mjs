@@ -28,9 +28,9 @@ import {
   doneOnPr,
   holdsKept,
   leftPark,
+  openStatusOf,
   ownPr,
   planPark,
-  prStatusOf,
   spinePark,
 } from '../batch-state.mjs';
 import { heldByPromotion } from '../base-fix.mjs';
@@ -253,8 +253,6 @@ const orderIn = (r) => { try { return priorityOf(repoConfigValues(r.slug, 'jira-
 const urgent = (rec, order) => priorityRank(rec, order) < Math.min(URGENT_RANKS, order.length);
 export const minute = (ms) => new Date(ms).toISOString().replace(/:\d\d\.\d{3}Z$/, 'Z');
 const stateOf = (st) => (prInConflict(st) ? `${st.mergeState ?? st.mergeable}, in conflict with its base,` : st.red_why ?? 'red on its gate');
-// The status needs-you reads for ticket `t`: its recorded PR's while done on one, else stuck_pr.
-const stuckStatusOf = (t) => (t.state === 'done' && t.result?.pr != null ? prStatusOf(t) : t.stuck_pr ?? null);
 function lastTry(t) {
   const x = [...(t.fix_tries ?? []), ...(t.fix ? [t.fix] : [])].filter((f) => f?.at).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).at(-1);
   if (!x) return 'it has had no fix try';
@@ -265,7 +263,7 @@ function lastTry(t) {
 // The items for `batches` (needs-you's batch reads), `triageOf(batch, key)` its triage record reader and
 // `orderOf(batch)` its repo's §4 Priority values in lower case, highest first (candidates.mjs priorityOf).
 export const stuckPrItems = (batches, triageOf, now = Date.now(), orderOf = orderIn) => batches.filter((b) => !b.error && b.q).flatMap((r) => Object.values(r.q.tickets ?? {}).flatMap((t) => {
-  const st = stuckStatusOf(t), since = Date.parse(st?.red_since ?? '');
+  const st = openStatusOf(t), since = Date.parse(st?.red_since ?? '');
   if ((t.merged_at && t.state === 'done') || st?.state !== 'OPEN' || !(now - since >= STUCK_MS) || tryUnderWay(t) || draftWaits(t)) return [];
   // Red only on what the batch's promotion PR has in hand, it waits on that PR's check try or its one item.
   if (!prInConflict(st) && heldByPromotion(r.q, t, evaluateGate(st.checks ?? [], { required: r.ctx?.required ?? [], advisory: r.ctx?.advisory ?? [] }).failing.map((f) => f.name))) return [];

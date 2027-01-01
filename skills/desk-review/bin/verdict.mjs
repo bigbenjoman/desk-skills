@@ -188,7 +188,7 @@ const LIGHT = ['seats', 'both']
 // seat is a run of: itself, but for one of a reviewer's two runs.
 const LIGHT_ROLES = Object.keys((await deskModule('light-seats.mjs')).LIGHT_SEATS ?? {})
 const LIGHT_RUN = new RegExp(`^(${LIGHT_ROLES.join('|')})-(opus|sonnet)$`)
-const reviewerOf = (role) => LIGHT_RUN.exec(role)?.[1] ?? role
+export const reviewerOf = (role) => LIGHT_RUN.exec(role)?.[1] ?? role
 // The longest title a miss carries on the findings line, which a worker repeats.
 const MISS_TITLE_MAX = 160
 const TARGETED = ['from', 'range', 'files', 'users']
@@ -317,6 +317,15 @@ const cite = (w) => { const m = /^([^\s:]+)(?::(\d+))?/.exec(String(w ?? '')); r
 
 // The finding one stands as: the one it was merged into, or itself.
 const rootIn = (byId) => (f) => (f.result === 'DUPLICATE' ? byId.get(f.duplicate_of) : f)
+// Each P0 or P1 of a round's `findings`, a merged duplicate with the finding it stands as.
+//   -> [{ finding, severity, result, by: [finding] }]: `by` every one raised as a P0 or P1, `severity` the
+//      highest of theirs, `finding` the one to describe it by, `result` the refuter's, undefined with none
+export function raisedBugs(findings) {
+  const root = rootIn(new Map(findings.map((f) => [f.id, f])))
+  const raised = new Map()
+  for (const f of findings) if (['P0', 'P1'].includes(f.severity)) raised.set(root(f), [...(raised.get(root(f)) ?? []), f])
+  return [...raised].map(([merged, by]) => ({ finding: by.includes(merged) ? merged : by[0], severity: by.some((f) => f.severity === 'P0') ? 'P0' : 'P1', result: merged?.result, by }))
+}
 const sameLine = (a, b) => { const x = cite(a.where), y = cite(b.where); return x?.line != null && x.path === y?.path && x.line === y.line }
 // A missed finding as the findings line holds it, `by` saying who raised it and at what severity.
 function missOf(f, by) {
@@ -351,18 +360,12 @@ function compare(r, seats, byId) {
     ...panel.filter((p) => !(runs(p).length && runs(p).every((s) => s.status === 'ran')) && !(r.targeted && p === 'requirements' && !runs(p).length)).map((p) => `${p} ${runs(p).length ? 'died' : 'did not run'}`),
     ...findings.filter((f) => f.result !== 'REJECTED' && !confirmed(f)).map((f) => `${f.id ?? f.where ?? 'a finding'} was not refuted`),
   ]
-  const raised = new Map()
-  const blocking = findings.filter((f) => confirmed(f) && ['P0', 'P1'].includes(f.severity))
-  for (const f of blocking) raised.set(root(f), [...(raised.get(root(f)) ?? []), f])
+  const blocking = raisedBugs(findings).filter((b) => b.result === 'CONFIRMED')
   const leftOut = (f) => c.left_out.includes(reviewerOf(f.seat))
-  const kept = blocking.filter((f) => !leftOut(f))
+  const kept = blocking.flatMap((b) => b.by).filter((f) => !leftOut(f))
   const onKeptLine = (f) => kept.some((k) => sameLine(f, k))
-  const misses = [...raised].flatMap(([merged, by]) => {
-    const f = by.includes(merged) ? merged : by[0]
-    if (!by.every(leftOut) || by.some(onKeptLine)) return []
-    const severity = by.some((x) => x.severity === 'P0') ? 'P0' : 'P1'
-    return [missOf(f, { seats: [...new Set(by.map((x) => reviewerOf(x.seat)))], severity })]
-  })
+  const misses = blocking.filter(({ by }) => by.every(leftOut) && !by.some(onKeptLine))
+    .map(({ finding, severity, by }) => missOf(finding, { seats: [...new Set(by.map((x) => reviewerOf(x.seat)))], severity }))
   return { left_out: c.left_out, misses, incomplete }
 }
 

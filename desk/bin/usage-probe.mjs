@@ -177,8 +177,7 @@ export function probeHeld({ dir = usageDir(), login = null, claude = 'claude', e
 // rejection, the limit the pass noted for it (noteLimit), or a window of `reading` at 100% (unless
 // given, the newest reading of its worker logs and probe from the last week: use only grows inside a
 // window, so a full one with its reset ahead is still full however old the log), each only with its
-// reset still ahead. logins.mjs setDefault reads it to refuse moving the Claude default off a login at
-// its limit.
+// reset still ahead.
 //   -> { type, resetsAt } | null
 export function loginLimit({ dir = usageDir(), login = null, now = Date.now(), reading = undefined } = {}) {
   let last = null;

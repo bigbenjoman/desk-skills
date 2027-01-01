@@ -11,6 +11,7 @@ import { buildRecord } from '../check-build.mjs';
 import { seatWait } from '../codex-login.mjs';
 import { onUnlessOff } from '../config-schema.mjs';
 import { importOnly } from '../conflict-record.mjs';
+import { clipText } from '../cut-text.mjs';
 import { askCategoryIn } from '../decisions.mjs';
 import {
   WAITING_CLASSES,
@@ -36,6 +37,7 @@ import {
 } from '../fix-tries.mjs';
 import { recordWait } from '../levers-trips.mjs';
 import { blockersOf } from '../queue-states.mjs';
+import { gitErrorLine } from '../read-repos.mjs';
 import { ticketStarts, ticketTries } from '../rework.mjs';
 import { workerLogs } from '../worker-cost.mjs';
 import {
@@ -55,7 +57,7 @@ import {
   humanReviewed,
   verdictReadAt,
 } from '../undraft.mjs';
-import { decideConflictNow, tryLabel } from './fix-tries.mjs';
+import { conflictListAt, conflictNow, decideConflictNow, tryLabel } from './fix-tries.mjs';
 import {
   cloudHead,
   conflictFilesIn,
@@ -75,17 +77,31 @@ import { join } from 'node:path';
 
 // The files a PR conflicts on, as git works them out against the base; null when it cannot. The
 // merged tree, its conflicting files written with diff3 markers whatever the host's git config, is
-// kept by branch with those files (CONFLICT_TREES) for importOnlyIn and the conflict_now step.
+// kept by branch with those files (CONFLICT_TREES) for importOnlyIn and the conflict_now step; where it
+// names none, why is kept there instead (`unread`), unless an earlier read this pass named them.
 export function conflictFiles(ctx, branch) {
   if (!branch) return null;
-  if (!ctx.shOut('git', ['-C', ctx.main, 'fetch', '-q', 'origin', ctx.DEFAULT_BRANCH, branch]).ok) return null;
+  const unread = (why) => { if (!ctx.CONFLICT_TREES.get(branch)?.files) ctx.CONFLICT_TREES.set(branch, { unread: why }); return null; };
+  const fetched = ctx.shOut('git', ['-C', ctx.main, 'fetch', '-q', 'origin', ctx.DEFAULT_BRANCH, branch]);
+  if (!fetched.ok) return unread(`git could not fetch its branch and ${ctx.DEFAULT_BRANCH}${gitSaid(fetched.out)}`);
   let o;
-  try { o = execFileSync('git', ['-C', ctx.main, '-c', 'merge.conflictStyle=diff3', 'merge-tree', '--write-tree', '--name-only', '--no-messages', `origin/${ctx.DEFAULT_BRANCH}`, `origin/${branch}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); }
-  catch (e) { o = e.status === 1 ? String(e.stdout ?? '') : null; }
+  try { o = execFileSync('git', ['-C', ctx.main, '-c', 'merge.conflictStyle=diff3', 'merge-tree', '--write-tree', '--name-only', '--no-messages', `origin/${ctx.DEFAULT_BRANCH}`, `origin/${branch}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
+  catch (e) {
+    if (e.status !== 1) return unread(`git could not merge it with ${ctx.DEFAULT_BRANCH}${gitSaid(e.stderr)}`);
+    o = String(e.stdout ?? '');
+  }
   const files = conflictFilesIn(o);
-  if (files) ctx.CONFLICT_TREES.set(branch, { tree: o.split('\n')[0].trim(), files });
+  if (!files) return unread(`git names no file in conflict between it and ${ctx.DEFAULT_BRANCH}`);
+  ctx.CONFLICT_TREES.set(branch, { tree: o.split('\n')[0].trim(), files });
   return files;
 }
+// Git's own error in output `text`, as ` (<line>)`, or '' where it gave none.
+function gitSaid(text) {
+  const line = gitErrorLine(text);
+  return line ? ` (${clipText(line, 160)})` : '';
+}
+// Why the pass's last read of `branch` named no conflicting file.
+const conflictUnreadWhy = (ctx, branch) => (branch ? ctx.CONFLICT_TREES?.get(branch)?.unread : 'the ticket records no branch') ?? 'no read of them was made';
 // Of `files`, those whose conflicts on `branch`'s merged tree are on import lines only
 // (conflict-record.mjs importOnly). A file git will not show is not.
 export function importOnlyIn(ctx, branch, files) {
@@ -104,7 +120,7 @@ export function conflictNowStep(ctx, { queue, handlers, report }) {
     name: 'conflicting files',
     snapshot: () => ({ tickets: Object.values(queue().tickets), dry: ctx.dry }),
     decide: decideConflictNow,
-    handlers: { ...handlers, 'conflict-files': (a) => ctx.CONFLICT_TREES.get(a.branch)?.files ?? conflictFiles(ctx, a.branch) },
+    handlers: { ...handlers, 'conflict-files': (a) => ctx.CONFLICT_TREES.get(a.branch)?.files ?? conflictFiles(ctx, a.branch), 'conflict-unread': (a) => conflictUnreadWhy(ctx, a.branch) },
     report,
   };
 }
@@ -433,7 +449,7 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
   // in the report's recovered group.
   const tell = (line) => (instead ? ctx.report.recovered : ctx.out).push(line);
   if (ctx.dry) { tell(`fix try (dry run): would ${requeue ? 'requeue' : 'send'} ${t.key} for ${f.kind === 'capture' ? 'a capture try' : f.extra ? `an extra ${f.kind === 'rereview' ? 'review' : 'fix'} try` : `try ${f.try} of ${f.of}`} on PR #${n} — ${f.what}${insteadOf}`); return; }
-  const no = sendFixTry(t, f, { at: PASS_AT, fields, set: (...pairs) => { q('set', t.key, ...pairs); return null; },
+  const no = sendFixTry(t, f, { at: PASS_AT, fields, unread: conflictUnreadWhy(ctx, t.branch), set: (...pairs) => { q('set', t.key, ...pairs); return null; },
     requeue: () => { const rq = requeue ? ctx.qRun(['requeue', t.key]) : { ok: true }; return rq.ok ? null : rq.out.split('\n').pop(); } });
   if (no != null) {
     ctx.sayWait('rerun', `${t.key}: STUCK — PR #${n} ${f.what}, and its fix try could not be requeued (${no})`);
@@ -447,8 +463,11 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
 // ticket, requeues it and records it among the PR's tries. The try is written first, so the spawn that
 // follows the requeue reads it; a refused requeue takes it back, and puts back the fields. `set(...pairs)`
 // writes the ticket's fields and `requeue()` requeues it, each giving why it was refused, else null.
+// A conflict try also writes the files it is for as `conflict_now`, those saved at the same head where this
+// pass read none (conflictListAt), or why none are named (`unread`): the pass's conflict_now step
+// (pass/fix-tries.mjs decideConflictNow) passes by a ticket with a fix try under way, as this one now has.
 // -> null, or why no try was sent.
-export function sendFixTry(t, f, { at, set, requeue, fields = {} }) {
+export function sendFixTry(t, f, { at, set, requeue, fields = {}, unread = 'no read of them was made' }) {
   const pairs = Object.entries(fields);
   const prevFix = t.fix;
   const no = set(`fix=${JSON.stringify({ ...f, at })}`, ...pairs.map(([k, v]) => `${k}=${v ?? 'null'}`)) ?? requeue();
@@ -457,7 +476,10 @@ export function sendFixTry(t, f, { at, set, requeue, fields = {} }) {
     return no;
   }
   const flags = Object.fromEntries(['extra', 'red', 'ready', 'fresh', 'relist', 'seat'].filter((k) => f[k]).map((k) => [k, true]));
-  set(`fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...fixTryQuote(f), ...flags, ...(f.class ? { class: f.class } : {}), at }])}`, 'stuck=null');
+  const now = f.check ? conflictNow(f, null, 'it fails §4 Merged-tree check with no file in conflict')
+    : (!f.files?.length && conflictListAt(t, f)) || conflictNow(f, f.files, unread);
+  const conflict = f.kind === 'conflict' ? [`conflict_now=${JSON.stringify(now)}`] : [];
+  set(`fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...fixTryQuote(f), ...flags, ...(f.class ? { class: f.class } : {}), at }])}`, 'stuck=null', ...conflict);
   return null;
 }
 

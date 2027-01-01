@@ -145,6 +145,9 @@ export const openQuestionList = (unknowns, t) => [...new Set([...openUnknowns(un
 // The PR state the last pass recorded for a done ticket's PR (pr_status), or null when none was read.
 // Nothing here calls GitHub.
 export const prStatusOf = (t) => (t?.state === 'done' && t.result?.pr != null && t.pr_status?.pr === t.result.pr ? t.pr_status : null);
+// The same, or for a ticket not done on a PR the status of its own open PR, kept while that PR needs a fix
+// (stuck_pr, pass/stuck-prs.mjs); null for neither.
+export const openStatusOf = (t) => (t?.state === 'done' && t.result?.pr != null ? prStatusOf(t) : t?.stuck_pr ?? null);
 
 // An undraft record of the one rerun the pass gives a draft's red checks whose failed logs name no file its
 // PR changes (fix-tries.mjs classedRerun): the `rerun`, its `wait` for the run's other jobs to finish first,

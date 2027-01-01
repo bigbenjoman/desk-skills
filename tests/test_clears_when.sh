@@ -908,6 +908,27 @@ check "DS-269 AC2 the decider may record a condition, and its prompt says how" '
 check "DS-269 AC5 an answer since a park never handed on goes to the decider with it" '[ "$(cut -d"|" -f3 <<< "$r")" = "go with the second option" ]'
 check "DS-269 AC5 an answer from before the park does not" '[ "$(cut -d"|" -f4 <<< "$r")" = true ]'
 
+# ---- DS-2148 AC4: a park on a host action no pass started never waits on that action's result file ----
+r=$(node --input-type=module -e "
+import { deciderPrompt } from '$B/decider.mjs';
+import { parseClearsWhen } from '$B/clears-when.mjs';
+const of = (text, clears = null) => deciderPrompt({ slug: 's', report: '', items: [{ id: 'p', kind: 'parked', lane: 'A', ticket: 'H-1', text, clears }], rules: '', bin: '/b' }).includes('its result file');
+const ask = 'host action compare-pass {}. Which fee?', sha = 'a'.repeat(40);
+console.log([of(ask), of(ask, JSON.stringify({ kind: 'host-action', handler: 'compare-pass' })), of('Which fee?'),
+  ...['file \$DESK_STATE/fixtures/H-1/host-compare-pass-' + sha + '.json exists', '/s/fixtures/H-1/host-compare-pass-aaaaaaaaa.json exists', 'file \$DESK_STATE/fixtures/H-1/host-list.json exists'].map((x) => parseClearsWhen(x).ok)].join('|'));
+")
+check "DS-2148 AC4 the decider's prompt forbids that wait where a host action did not start, and only there" '[ "$(cut -d"|" -f1,2,3 <<< "$r")" = "true|false|false" ]'
+check "DS-2148 AC4 the file is refused as a condition by any path to it; another fixture is not" '[ "$(cut -d"|" -f4,5,6 <<< "$r")" = "false|false|true" ]'
+r=$(node --input-type=module -e "
+import { parseClearsWhen } from '$B/clears-when.mjs';
+const sha = 'a'.repeat(40), f = 'host-compare-pass-' + sha + '.json', run = '\$DESK_STATE/host-actions/';
+const ok = (x) => parseClearsWhen('file ' + x + ' exists').ok;
+console.log([['.desk-fixtures/H-1/' + f, './.desk-fixtures/H-1/' + f, '/w/.desk-fixtures/H-1/' + f, f, 'docs/' + f, '\$DESK_STATE/fixtures/H-1/host-compare-pass-<head>.json',
+  run + 'H-1-' + sha + '-compare-pass.json', run + 'jobs/H-1-' + sha + '-compare-pass.result.json', run + 'run/H-1-' + sha + '-compare-pass/stdout'].some(ok),
+  ['.desk-fixtures/H-1/gateway-models.json', 'tests/host-list.json', 'desk/bin/host-actions.mjs'].every(ok)].join('|'));
+")
+check "DS-2148 AC4 so are its worktree copy, a copy anywhere else and what its run leaves; no other file is" '[ "$r" = "false|true" ]'
+
 # ---- DS-563 AC3: an unreadable clears-when goes to the decider to restate, and to the person only as none ----
 r=$(node --input-type=module -e "
 import { deciderItems, presort, deciderPrompt, outcome, restateKeys } from '$B/decider.mjs';

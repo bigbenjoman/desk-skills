@@ -12,7 +12,7 @@ const T = scratch('models-scores-');
 const HOME = join(T, 'home'), CONFIG = join(HOME, '.config', 'desk');
 mkdirSync(CONFIG, { recursive: true });
 Object.assign(process.env, { HOME, DESK_CONFIG_ROOT: CONFIG, DESK_MACHINE: join(T, 'machine.md'), DESK_USAGE_DIR: join(T, 'usage'), DESK_COST_DIR: join(T, 'costs') });
-const { refreshScores, reportOf } = await import('../desk/bin/models-scores.mjs');
+const { refreshGeneral, refreshScores, reportOf } = await import('../desk/bin/models-scores.mjs');
 const { importBenchmarks, readBenchmarks, withdraw } = await import('../desk/bin/models-benchmarks.mjs');
 const { modelsRead } = await import('../desk/bin/desk-ui-models.mjs');
 const { modelsDir } = await import('../desk/bin/usage-files.mjs');
@@ -158,6 +158,87 @@ const full = () => { const d = desk(); d.refresh(READING, { ...TERMS, details: K
   t('AC6 a cost the newer set has none of reads as missing, never as the older set\'s', [max.coding_index, max.cost_micro, max.as_of], [63, null, '2026-12-25T00:00:00Z']);
 }
 
+// ---- general readings
+const general = (model, effort, more = {}) => ({ model, effort, index: 40, usd: 0.5, minutes: 2, tokens_in: 9000, tokens_out: 1500, evaluations: { 'Quiz Hard': 55.5 }, capabilities: { Honesty: -12 }, ...more });
+const GENERAL = [general('Glint 3', 'high'), general('Glint 3', 'max', { index: 44, usd: 1.25, minutes: 4.5 }), general('Harbour 2', 'high', { index: 50 })];
+// A desk that holds READING and can take general readings, each by g(rows, given, now), with what it holds of one.
+const both = () => {
+  const d = full();
+  d.g = (rows, given = {}, now = NOW) => refreshGeneral(d.owner, typeof rows === 'string' ? rows : JSON.stringify(rows), { date: '2026-12-24', ...given }, { now });
+  d.general = () => d.all().filter((r) => r.figures.general_index);
+  d.of = (release, effort, day = '2026-12-24') => d.general().find((r) => r.release === release && r.effort === effort && r.as_of.startsWith(day));
+  return d;
+};
+const valuesOf = (r) => Object.fromEntries(Object.entries(r.figures).map(([k, f]) => [k, f.value]));
+{
+  const d = both(), got = d.g(GENERAL);
+  t('general AC1 a reading is imported under its date, by the terms of the coding scores', [got.status, got.took, got.changed, got.left, d.of('Glint 3', 'max').as_of, d.of('Glint 3', 'max').source.licence], ['taken', 3, 3, [], '2026-12-24T00:00:00Z', 'Example terms']);
+  t('general AC1 with every figure it gives, one below zero too', valuesOf(d.of('Glint 3', 'max')), { general_index: 44, general_cost_per_task: 1250000, general_time_per_task: 270, 'general_tokens_per_task.input': 9000, 'general_tokens_per_task.output': 1500, 'general_evaluation.Quiz Hard': 55.5, 'general_capability.Honesty': -12 });
+  t('general AC1 the command says so', reportOf(got), ['Took 3 results and left out 0.', 'Read on 24 December 2026. General figures, which rank nothing.']);
+  const files = d.files(), again = d.g(GENERAL, {}, NOW + 1000);
+  t('general AC6 the same reading again changes nothing and says so', [again.status, reportOf(again)[0], JSON.stringify(d.files()) === JSON.stringify(files)], ['unchanged', 'Nothing changed. The 3 results it could take are already in force. Left out 0.', true]);
+  const next = d.g([general('Glint 3', 'high', { index: 41, evaluations: { 'Quiz Harder': 55.5 } }), ...GENERAL.slice(1)]), high = d.of('Glint 3', 'high').figures;
+  t('general a correction of the same day is made in its place, and a name it leaves out no longer stands', [next.changed, d.general().length, high.general_index.value, high['general_evaluation.Quiz Harder'].value, high['general_evaluation.Quiz Hard'].value, high['general_evaluation.Quiz Hard'].missing], [1, 3, 41, 55.5, null, 'not_published']);
+  t('general a later reading keeps the earlier one', [d.g([GENERAL[0]], { date: '2026-12-25' }).changed, d.general().length, d.of('Glint 3', 'high').figures.general_index.value], [1, 4, 41]);
+}
+{
+  const d = both(), missing = { version: 'not_observed', harness: 'not_applicable', harness_version: 'not_applicable' };
+  importBenchmarks(d.owner, JSON.stringify({ v: 1, source: { url: 'https://artificialanalysis.ai/', licence: 'Example terms', attribution: 'Example Analysis', rights_until: null }, as_of: '2026-12-24T00:00:00Z', models: [],
+    results: [{ publisher: 'Glint', release: 'Glint 3', basis: 'independent', version: null, harness: null, harness_version: null, effort: 'high', missing, figures: [{ metric: 'general_index', value: 30, unit: 'points' }, { metric: 'general_tokens_per_task', value: 70, unit: 'tokens', token_class: 'cache_read' }] }] }), { now: NOW });
+  const before = valuesOf(d.of('Glint 3', 'high')), got = d.g([GENERAL[0]]), now = valuesOf(d.of('Glint 3', 'high'));
+  t('general a result imported with a token count a reading has no field for is still corrected', [before, got.status, got.left, d.general().length, now.general_index, now['general_tokens_per_task.cache_read']], [{ general_index: 30, 'general_tokens_per_task.cache_read': 70 }, 'taken', [], 1, 40, 70]);
+}
+{
+  const d = both(), files = d.files();
+  const one = (more) => [{ ...GENERAL[0], ...more }], bad = (k, v) => [one({ [k]: v }), {}, `result 1 (Glint 3) has a value that isn't valid, ${k}: ${JSON.stringify(v)}`];
+  const cases = {
+    'no date': [GENERAL, { date: undefined }, 'it needs the day the scores were read, as --date YYYY-MM-DD'],
+    'an unknown field': [one({ score: 1 }), {}, 'result 1 has a field Desk doesn\'t know, "score"'],
+    'an index in words': bad('index', '40'),
+    'a cost of nothing': bad('usd', 0),
+    'no time at all': bad('minutes', 0),
+    'no tokens at all': bad('tokens_in', 0),
+    'an effort in a sentence': bad('effort', 'very high'),
+    'evaluations in a list': bad('evaluations', [1]),
+    'an evaluation in words': bad('evaluations', { 'Quiz Hard': 'good' }),
+    'a capability with no name': bad('capabilities', { '': 1 }),
+    'an evaluation whose name is broken over two lines, beside a sound result': [[...one({ evaluations: { 'Quiz\nHard': 1 } }), GENERAL[2]], {}, 'result 1 (Glint 3) has a value that isn\'t valid, evaluations: {"Quiz\\nHard":1}'],
+    'one evaluation under two spellings': bad('evaluations', { 'Quiz Hard': 1, 'quiz-hard': 2 }),
+    'one result twice': [[GENERAL[0], GENERAL[0]], {}, 'result 2 gives Glint 3 at high a second time'],
+    'terms that have ended': [GENERAL, { ...TERMS, rights_until: '2026-12-25' }, 'the usage terms ended on 25 December 2026. Give the ones now in force with --terms'],
+  };
+  for (const [name, [rows, given, why]] of Object.entries(cases)) t(`general AC2 a reading with ${name} is refused, says why, and changes nothing`, [d.g(rows, given), JSON.stringify(d.files()) === JSON.stringify(files)], [{ status: 'refused', why }, true]);
+  t('general AC2 the coding refresh takes no general reading', d.refresh(GENERAL).why, 'result 1 has a field Desk doesn\'t know, "index"');
+  t('general with no terms recorded it is refused', refreshGeneral('nobody', JSON.stringify(GENERAL), { date: '2026-12-24' }, { now: NOW }).status, 'refused');
+}
+{
+  const d = both(), rows = [...GENERAL, general('Glint 3', 'ultra'), general('Glint 3', null), general('Nova 1.5', 'low')], got = d.g(rows);
+  t('general AC3 a model or an effort Desk does not know is left out by name, and the rest are imported', [got.status, got.took, d.general().length, reportOf(got).slice(2)], ['taken', 3, 3, [
+    "Left out Glint 3 at ultra (1 result). Desk doesn't know the effort ultra.", 'Left out Glint 3 at no effort (1 result). The reading gives no effort for it.', "Left out Nova 1.5 (1 result). Desk doesn't know its publisher or its weights (open or closed).",
+    'To take what was left out, run the command again and add:', "  --model 'Nova 1.5' --publisher '<publisher>' --weights closed (or --weights open --licence '<licence>')"]]);
+  t('general AC3 a model whose details are given is taken', [d.g(rows, { details: [{ model: 'Nova 1.5', publisher: 'Nova', weights: 'closed' }] }).changed, d.of('Nova 1.5', 'low').figures.general_index.value], [1, 40]);
+  t('general AC3 with every one left out nothing is taken', d.g([general('Glint 3', 'ultra')]).status, 'none');
+}
+{
+  const d = both();
+  d.g([{ model: 'Glint 3', effort: 'high', index: 40, usd: null, minutes: '', evaluations: { 'Quiz Hard': null } }]);
+  const gaps = Object.entries(d.of('Glint 3', 'high').figures).filter(([k]) => k !== 'general_index').map(([, f]) => [f.value, f.missing]);
+  t('general AC4 every gap reads as missing, never as zero', gaps, Array(5).fill([null, 'not_published']));
+}
+{
+  const d = both();
+  writeFileSync(join(CONFIG, 'models-owner'), `${d.owner}\n`);
+  const coding = async () => {
+    const { models, results, unqualified } = readBenchmarks(d.owner, { now: NOW });
+    const [{ items, ranking }, sources] = [(await modelsRead('/api/models', 'order=balance&harness=any', NOW)).body, (await modelsRead('/api/sources', '', NOW)).body.items.filter((i) => i.kind === 'scores')];
+    return JSON.stringify([models, results.independent.filter((r) => r.figures.coding_index), unqualified, items, ranking, sources]);
+  };
+  const before = await coding();
+  const took = d.g([...GENERAL, general('Glint 3', 'low', { index: 99, usd: 0.01, minutes: 0.1 })], { date: '2026-12-26', terms: 'General terms' });
+  t('general AC5 the coding scores, their dates, terms and the ranking are as they were', [took.changed, await coding() === before], [4, true]);
+  t('general AC5 and a coding refresh still goes by its own terms', [d.refresh(READING).status, d.find('Glint 3', 'high').source.licence, d.g(GENERAL, { date: '2026-12-26' }).status], ['unchanged', 'Example terms', 'unchanged']);
+}
+
 // ---- the command line
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'models-scores.mjs');
 const run = (...args) => { const r = spawnSync(process.execPath, [BIN, ...args], { encoding: 'utf8', cwd: T }); return [r.status, r.stdout.trim().split('\n')[0], r.stderr.trim().split('\n')[0]]; };
@@ -169,6 +250,10 @@ t('the command refuses a reading with no date, on exit 1', run('refresh', file, 
 t('it takes each model\'s details after its name', run('refresh', file, ...WHO, ...ON, '--terms', 'Example terms', '--attribution', 'Example Analysis', ...DETAILS), [0, 'Took 3 results and left out 0.', '']);
 t('and needs none of them again', run('refresh', file, ...ON, ...WHO), [0, 'Nothing changed. The 3 results it could take are already in force. Left out 0.', '']);
 t('no owner, no file, a flag it does not have and details with no model are usage errors', [run('refresh', file, ...ON), run('refresh', ...ON, ...WHO), run('refresh', file, ...ON, ...WHO, '--force', 'x'), run('refresh', file, ...ON, ...WHO, '--weights', 'open')].map((r) => r[0]), [2, 2, 2, 2]);
+const generalFile = join(T, 'general.json');
+writeFileSync(generalFile, JSON.stringify(GENERAL));
+t('refresh-general takes a general reading with its date alone, and no benchmark version', [run('refresh-general', generalFile, ...ON, ...WHO), run('refresh-general', generalFile, ...ON, ...WHO), run('refresh-general', generalFile, ...WHO)[0], run('refresh-general', generalFile, ...ON, ...WHO, '--version', '3')[0]],
+  [[0, 'Took 3 results and left out 0.', ''], [0, 'Nothing changed. The 3 results it could take are already in force. Left out 0.', ''], 1, 2]);
 
 console.log(fails ? `${fails} FAILED` : 'all models scores checks passed');
 process.exit(fails ? 1 : 0);

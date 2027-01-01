@@ -6,6 +6,7 @@
 //   parkWords(question) -> the question in plain words, its not-reached list left out
 //   plainTerms(text)    -> the text with desk's internal terms in plain words
 //   tailSteps(clause)   -> what a not-reached clause lists after its marker, or null (undraft.mjs reads it too)
+//   withoutNotReached(question) -> the question with its "Not reached:" lists cut, whatever they hold
 //   notReached(question) -> every step the question's not-reached tails list (queue.mjs handback reads it)
 //
 // Desk's terms are lane letters, config §3 grant ids, stage numbers, AC numbers, requeue, the spine
@@ -31,11 +32,23 @@ export function tailSteps(clause) {
   return m ? s.slice(m[0].length).replace(/[.!;)]*$/, '') : null;
 }
 
+// A park without its "Not reached:" lists, whatever each holds. Where the rest of a park is a request desk
+// answers itself (host-actions-run.mjs), such a list is the worker's own note of later steps. It is in
+// brackets, or opens a clause, follows a comma or dash, or comes straight after the host action, and runs
+// to the end of its sentence or line, or to a ";" before words that speak to the person.
+const NOTE = String.raw`(?:the )?(?:steps? )?not (?:yet )?reached\s*(?:[:—–]|-\s)`;
+const NOTE_BRACKETED = new RegExp(String.raw`\(${NOTE}(?:\([^()\n]*\)|[^().?!\n]|[.?!](?!\s))*\)`, 'gi');
+const NOTE_OPEN = new RegExp(String.raw`(?:^|\n|(?<=[.?!]\s+)|(?<=host action [a-z][a-z0-9-]*\s+)|[,;—–]\s*|\s-\s+)\(?${NOTE}[^\n]*?(?=[.?!](?:\s|$)|;[^.?!;\n]*(?:\bplease\b|\byou\b|\?)|\n|$)`, 'gi');
+export const withoutNotReached = (question) => String(question ?? '').replace(NOTE_BRACKETED, '').replace(NOTE_OPEN, '');
+
+// The words that open a request to the person.
+const REQUEST_VERBS = 'please|confirm|choose|pick|decide|approve|answer|tell|say|send|add|set|give|provide|run|check|should';
+
 // A tail item is a step only when it names one (STEP) and opens with no request (ASK): "Not reached:
 // the PR, so confirm the fee" and "…, provide the fee to use" still ask for the fee, so they stay.
 const STEP = /\b(?:prs?|draft|reviews?|self-review|desk-review|comments?|post|jira|tracker|ticket|transitions?|state|status|done|screenshots?|images?|upload|evidence|push|commit|merge|rebase|branch|tests?|verify|verification|typecheck|lint|build|implement\w*|tools?|stages?|hygiene|cleanup|handoff|deploy\w*|preview|qa|changelog|docs?|codex|specs?)\b/i;
 // An item that speaks to the person ("I need you to approve the Jira transition") asks too.
-const ASK = /^(?:so|but|please|confirm|choose|pick|decide|approve|answer|tell|say|send|add|set|give|provide|run|check|which|what|should|can|could|would)\b|\byou\b/i;
+const ASK = new RegExp(String.raw`^(?:so|but|${REQUEST_VERBS}|which|what|can|could|would)\b|\byou\b`, 'i');
 // Whether a clause is only the list of steps its worker did not reach: the marker, a colon or dash,
 // then steps, every one of them a step.
 const tailItems = (steps) => steps.split(/[,;]|\band\b|\bthen\b/i).map((s) => s.trim()).filter(Boolean);
