@@ -734,29 +734,13 @@ const twoGo = parseSubscriptions(GO_FILE.replace('| `opencode-go` | `gmail` | `~
   '| `opencode-go` | `opencode-go` | `~/a/opencode-go.key` | `unused` |\n| `opencode-go` | `bench` | `~/b/bench.key` | `unused` |').replace(/\n## OpenCode Go[\s\S]*?\n\n(?=## Repos)/, '\n'));
 t('DS-1275 the bench key takes a free name where its own and bench are taken', `${twoGo.errors.length} ${L.withBenchGo(twoGo, '/k/opencode-go.key').go.map((g) => g.name).join(',')}`, '0 opencode-go,bench,bench-2');
 
-// A person can make another Claude login the default whatever the current one's usage reads: at 100% with
-// the reset ahead, or with a limit the pass noted for it.
+// heldLimit, which a cloud session's hold reads: a login's limit now, or a reset kept on its record.
 {
-  const { loginLimit, noteLimit } = await import('../desk/bin/usage-probe.mjs');
+  const { heldLimit } = await import('../desk/bin/usage-probe.mjs');
   const U = join(T, 'usage-1838');
   const reset = () => { rmSync(U, { recursive: true, force: true }); mkdirSync(U, { recursive: true }); };
   const ahead = Math.floor(Date.now() / 1000) + 3600;
   const reading = (utilization, resetsAt) => writeFileSync(join(U, 'probe.log'), `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { seven_day: { utilization, resetsAt }, five_hour: { utilization: 0.2, resetsAt } } } })}\n{"type":"result","is_error":false}\n`);
-  const subs = parseSubscriptions('| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `own` | `~/.claude` | `default` |\n| `claude` | `b` | `~/.claude-logins/b` | `unused` |\n');
-  const own = { tool: 'claude', name: 'own', configDir: null };
-  const atLimit = () => loginLimit({ dir: U, login: own })?.type ?? 'none';
-  const b = () => L.numbered(subs).find((s) => s.tool === 'claude' && s.name === 'b');
-  const setB = () => { const r = L.setDefault(subs, { tool: 'claude', who: 'b' }); return `${r.login.name} was ${r.was?.name ?? 'none'}`; };
-  reset();
-  reading(1, ahead);
-  t('with the default\'s newest reading at 100%, a person makes another Claude login the default', `${atLimit()} ${setB()}`, 'seven_day b was own');
-  t('and the coding default the same way', L.roleDefault(parseSubscriptions(L.setCodingDefault(subs, b()).text), 'coding').name, 'b');
-  reset();
-  noteLimit(own, { type: 'seven_day', resetsAt: ahead }, U);
-  t('and with a limit the pass noted for the default', `${atLimit()} ${setB()}`, 'seven_day b was own');
-
-  // heldLimit, which a cloud session's hold reads: the limit above, or a reset kept on its record.
-  const { heldLimit } = await import('../desk/bin/usage-probe.mjs');
   const iso = (secs) => new Date(secs * 1000).toISOString();
   const weekly = ahead + 3 * 86400;
   const held = (...kept) => { const h = heldLimit({ dir: U, login: null, kept }); return h ? `${h.type} ${h.resetsAt - ahead}` : 'none'; };

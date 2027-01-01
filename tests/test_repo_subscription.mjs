@@ -430,6 +430,7 @@ t('DS-1277 a Go subscription is accepted as a repo\'s coding pin', `${pinGo.code
   full('c2');
   t('with the default at its limit, a repo is pinned to another Claude account by number and by email', [took(web('coding', '3')), took(web('c@x.io'))].join(), '0 true,0 true');
   t('and another Claude login is made the coding default', took(sub(['default', 'coding', '3'])), '0 true');
+  t('and the Claude default, by logins default', took(run(['logins', 'default', 'claude', 'c3'], ENV)), '0 true');
   full('c1');
   t('with a repo\'s pinned login at its limit, it goes back to the default or to a third account', [took(late('coding', 'default')), took(late('default')), took(late('c@x.io'))].join(), '0 true,0 true,0 true');
   full();
