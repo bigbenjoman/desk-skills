@@ -37,6 +37,7 @@ import {
 } from '../fix-tries.mjs';
 import { recordWait } from '../levers-trips.mjs';
 import { blockersOf } from '../queue-states.mjs';
+import { gitErrorLine } from '../read-repos.mjs';
 import { ticketStarts, ticketTries } from '../rework.mjs';
 import { workerLogs } from '../worker-cost.mjs';
 import {
@@ -56,7 +57,7 @@ import {
   humanReviewed,
   verdictReadAt,
 } from '../undraft.mjs';
-import { conflictNow, decideConflictNow, tryLabel } from './fix-tries.mjs';
+import { conflictListAt, conflictNow, decideConflictNow, tryLabel } from './fix-tries.mjs';
 import {
   cloudHead,
   conflictFilesIn,
@@ -96,8 +97,7 @@ export function conflictFiles(ctx, branch) {
 }
 // Git's own error in output `text`, as ` (<line>)`, or '' where it gave none.
 function gitSaid(text) {
-  const lines = String(text ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
-  const line = lines.find((l) => /^(?:fatal|error):/.test(l)) ?? lines.at(-1);
+  const line = gitErrorLine(text);
   return line ? ` (${clipText(line, 160)})` : '';
 }
 // Why the pass's last read of `branch` named no conflicting file.
@@ -463,8 +463,9 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
 // ticket, requeues it and records it among the PR's tries. The try is written first, so the spawn that
 // follows the requeue reads it; a refused requeue takes it back, and puts back the fields. `set(...pairs)`
 // writes the ticket's fields and `requeue()` requeues it, each giving why it was refused, else null.
-// A conflict try also writes the files it is for as `conflict_now`, or why none are named (`unread`): the
-// pass's conflict_now step (pass/fix-tries.mjs decideConflictNow) reads done tickets only, which this one no longer is.
+// A conflict try also writes the files it is for as `conflict_now`, those saved at the same head where this
+// pass read none (conflictListAt), or why none are named (`unread`): the pass's conflict_now step
+// (pass/fix-tries.mjs decideConflictNow) passes by a ticket with a fix try under way, as this one now has.
 // -> null, or why no try was sent.
 export function sendFixTry(t, f, { at, set, requeue, fields = {}, unread = 'no read of them was made' }) {
   const pairs = Object.entries(fields);
@@ -475,7 +476,9 @@ export function sendFixTry(t, f, { at, set, requeue, fields = {}, unread = 'no r
     return no;
   }
   const flags = Object.fromEntries(['extra', 'red', 'ready', 'fresh', 'relist', 'seat'].filter((k) => f[k]).map((k) => [k, true]));
-  const conflict = f.kind === 'conflict' ? [`conflict_now=${JSON.stringify(conflictNow(f, f.files, f.check ? 'it fails §4 Merged-tree check with no file in conflict' : unread))}`] : [];
+  const now = f.check ? conflictNow(f, null, 'it fails §4 Merged-tree check with no file in conflict')
+    : (!f.files?.length && conflictListAt(t, f)) || conflictNow(f, f.files, unread);
+  const conflict = f.kind === 'conflict' ? [`conflict_now=${JSON.stringify(now)}`] : [];
   set(`fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...fixTryQuote(f), ...flags, ...(f.class ? { class: f.class } : {}), at }])}`, 'stuck=null', ...conflict);
   return null;
 }

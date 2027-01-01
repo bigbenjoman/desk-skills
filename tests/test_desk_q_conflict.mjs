@@ -11,13 +11,13 @@ for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_)/.test(k)) del
 Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'desk'), DESK_CONFIG_ROOT: join(T, 'cfg') });
 mkdirSync(join(T, 'home'), { recursive: true });
 
-const { prNeed, prWhy, segText, shownState } = await import('../desk/bin/desk-q-model.mjs');
+const { needText, prNeed, prWhy, segText, shownState } = await import('../desk/bin/desk-q-model.mjs');
 const { conflictFix } = await import('../desk/bin/fix-tries.mjs');
 const { fixTryQuote } = await import('../desk/bin/pass/shared.mjs');
 const { decideConflictNow } = await import('../desk/bin/pass/fix-tries.mjs');
 const { sendFixTry } = await import('../desk/bin/pass/fix-tries-run.mjs');
 const { runSteps } = await import('../desk/bin/pass/run-phase.mjs');
-const { conflictLeft, withConflictFiles } = await import('../desk/bin/desk-q-conflict.mjs');
+const { conflictLeft, conflictSaid, withConflictFiles, withConflictSaid } = await import('../desk/bin/desk-q-conflict.mjs');
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -73,6 +73,21 @@ t('nor files read at an older head, which this one may have repaired', need(tick
   const item = (said) => { const i = withConflictFiles(unlisted(), { need: said }, 'main'); return `${i.need} (${i.putOffNeed})`; };
   t('needs-you says it too, put off by its words without it', [item('PR #55 is in conflict with main.'), item('Settle the review')].join(' | '),
     `PR #55 is in conflict with main. Conflicting files not listed: ${WHY}. (PR #55 is in conflict with main.) | Settle the review. It is also in conflict with main: resolve that on its branch too. Conflicting files not listed: ${WHY}. (Settle the review)`);
+}
+// A ticket not done on its PR, the PR kept as stuck_pr (pass/stuck-prs.mjs): its park or hold leads, and the
+// conflict follows with its files, or why none are named, once no try is left or under way.
+{
+  const notDone = (more = {}, ps = {}) => { const { pr_status, result: _, ...x } = ticket(atHead); return { ...x, state: 'parked', park: { question: 'Which plan name?' }, stuck_pr: { ...pr_status, ...ps, left: 'held' }, ...more }; };
+  const row = (x) => needText({ q: { tickets: { [x.key]: x } }, ctx: CTX }, { t: x, k: 'needs' });
+  const IN = 'PR #55 is in conflict with its base';
+  t('a parked ticket\'s row says its PR\'s conflict after its park', row(notDone()), `Which plan name? · ${IN} in src/cart.ts`);
+  t('and why no file is named', row(notDone({ conflict_now: { pr: 55, head: 'h2', files: [], unread: 'git could not merge it' } })), `Which plan name? · ${IN}, conflicting files not listed: git could not merge it`);
+  const silent = { 'files of an older head': [{ conflict_now: { ...NOW, head: 'h1' } }], 'a try left': [{ fix_tries: [tried('h1')] }], 'no conflict now': [{}, { mergeable: 'MERGEABLE', mergeState: 'CLEAN' }], 'a try finished since it was read': [{ fix: { try: 1, of: 2, pr: 55, kind: 'conflict', finished: '2026-12-28T10:05:00Z' } }] };
+  for (const [what, a] of Object.entries(silent)) t(`its row is its park alone with ${what}`, row(notDone(...a)), 'Which plan name?');
+  t('a fix try under way, or a worker on it, says nothing of it', [conflictSaid(notDone({ state: 'triaged', fix: { kind: 'conflict' } })), conflictSaid(notDone({ state: 'running' }))].join(), ',');
+  t('the audit, which wants such a PR shown as needing you, is given none of them', conflictLeft(notDone()), null);
+  const i = withConflictSaid(notDone(), { need: 'Which plan name?' });
+  t('needs-you says it too, put off by its words without it', `${i.need} (${i.putOffNeed})`, `Which plan name? ${IN} in src/cart.ts. (Which plan name?)`);
 }
 // The last one made, though not marked finished yet: no try comes after it.
 const inFlight = { fix: { try: 2, of: 2, pr: 55, kind: 'conflict' } };

@@ -18,15 +18,20 @@ export function cloneUrl(origin, repo) {
   return m ? `${m[1]}${repo}${m[2] ?? ''}` : `https://github.com/${repo}.git`;
 }
 
+// The line of git's output `text` that says what went wrong, or '' where it printed nothing. Its last line is
+// often advice ("and the repository exists."), so a fatal or error line comes before it.
+export function gitErrorLine(text) {
+  const lines = String(text ?? '').trim().split('\n').map((l) => l.trim());
+  return lines.find((l) => /^(fatal|error):/.test(l)) ?? lines.at(-1);
+}
+
 function git(args, deadline) {
   const left = deadline - Date.now();
   if (left <= 0) return { ok: false, why: OUT_OF_TIME };
   const r = spawnSync('git', args, { encoding: 'utf8', timeout: left, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
   if (r.error?.code === 'ETIMEDOUT') return { ok: false, why: OUT_OF_TIME };
   if (r.error) return { ok: false, why: r.error.message };
-  // git's last line is often advice ("and the repository exists."), so the fatal line is the reason.
-  const lines = (r.stderr ?? '').trim().split('\n');
-  return { ok: r.status === 0, why: lines.find((l) => /^(fatal|error):/.test(l)) ?? (lines.pop() || `git exited ${r.status}`) };
+  return { ok: r.status === 0, why: gitErrorLine(r.stderr) || `git exited ${r.status}` };
 }
 
 // Bring one clone to its repo's current default head. -> null, or why it could not.

@@ -817,6 +817,10 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('the same reason at the same head writes nothing, and another one takes its place', j([nDrive(inConflict({ conflict_now: unlisted(WHY) }), null), nDrive(inConflict({ conflict_now: unlisted('older') }), null)]), j([j(READ), j([...READ, kept(unlisted(WHY))])]));
   t('a later read that names the files takes the reason\'s place, with no try sent', nDrive(inConflict({ conflict_now: unlisted(WHY) }), A), j(['conflict-files feat/x', kept(at(HEAD, A))]));
   t('DS-2087 a PR no longer in conflict drops them, nothing read', nDrive(inConflict({ conflict_now: at(HEAD, A) }, { mergeable: 'MERGEABLE', mergeState: 'CLEAN' }), A), j([kept(null)]));
+  // A ticket not done on its PR, which the pass keeps as stuck_pr: a Stage 7 conflict park, or one a person holds.
+  const notDone = (o = {}) => { const { pr_status, result: _, ...x } = inConflict(); return { ...x, state: 'parked', park: { question: 'held' }, stuck_pr: { ...pr_status, left: 'held' }, ...o }; };
+  t('a parked ticket whose own PR is in conflict, its tries made, gets its files, or why none are named', j([nDrive(notDone(), A), nDrive(notDone(), null)]), j([j(['conflict-files feat/x', kept(at(HEAD, A))]), j([...READ, kept(unlisted(WHY))])]));
+  t('one with a worker or a fix try under way is left alone', j([nDrive(notDone({ state: 'running' }), A), nDrive(notDone({ state: 'triaged', fix: { try: 1, kind: 'conflict' } }), A)]), j(['[]', '[]']));
   const leftAlone = { 'no conflict try': inConflict({ fix_tries: [{ try: 1, head: OLD, kind: 'rereview' }] }), 'no conflict': inConflict({}, { mergeable: 'MERGEABLE', mergeState: 'CLEAN' }), 'not done': inConflict({ state: 'triaged' }) };
   t('DS-2087 any other ticket, and a dry run, read and write nothing', j([...Object.values(leftAlone).map((x) => nDrive(x, A)), nDrive(inConflict(), A, true)]), j(['[]', '[]', '[]', '[]']));
 }

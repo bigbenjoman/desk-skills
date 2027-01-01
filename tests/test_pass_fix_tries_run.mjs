@@ -116,10 +116,10 @@ t('DS-1799 fixReads gives fixCall the stale-base read', readsOf(readsCtx()).ctx.
 // Every conflict try saves the files it is for as it is sent, or why none are named: its ticket is requeued,
 // so the conflicting files step, which reads done tickets, passes it by.
 {
-  const sent = (more, trees = []) => {
+  const sent = (more, trees = [], own = {}) => {
     const { ctx, log } = fakeCtx();
     ctx.CONFLICT_TREES = new Map(trees);
-    applyFix(ctx, ticket(), 702, HEAD, { call: 'requeue', fix: { kind: 'conflict', try: 1, of: 2, pr: 702, head: HEAD, what: 'conflicts with main', base: 'main', files: null, ...more } });
+    applyFix(ctx, ticket(own), 702, HEAD, { call: 'requeue', fix: { kind: 'conflict', try: 1, of: 2, pr: 702, head: HEAD, what: 'conflicts with main', base: 'main', files: null, ...more } });
     return log.q.flat().filter((x) => /^conflict_now=/.test(x)).map((x) => JSON.parse(x.slice('conflict_now='.length)));
   };
   const now = (files, unread) => [{ pr: 702, head: HEAD, files, ...(unread ? { unread } : {}) }];
@@ -127,6 +127,9 @@ t('DS-1799 fixReads gives fixCall the stale-base read', readsOf(readsCtx()).ctx.
   t('one whose files could not be read saves why', j(sent({}, [['task/K-2', { unread: 'git could not fetch it' }]])), j(now([], 'git could not fetch it')));
   t('one sent with no read made says so', j(sent({})), j(now([], 'no read of them was made')));
   t('a merged-tree check\'s try says no file conflicts', j(sent({ check: { command: 'x', output: 'y' } })), j(now([], 'it fails §4 Merged-tree check with no file in conflict')));
+  const kept = (head) => ({ conflict_now: { pr: 702, head, files: ['src/a.ts'] } }), GONE = [['task/K-2', { unread: 'git could not fetch it' }]];
+  t('one whose files could not be read keeps the list saved at its head, and not an older head\'s', j([sent({}, GONE, kept(HEAD)), sent({}, GONE, kept('c'.repeat(40)))]), j([now(['src/a.ts']), now([], 'git could not fetch it')]));
+  t('a merged-tree check\'s try gives its own reason over a saved list', j(sent({ check: { command: 'x', output: 'y' } }, [], kept(HEAD))), j(now([], 'it fails §4 Merged-tree check with no file in conflict')));
   t('a try of another kind saves none', j(sent({ kind: 'checks' })), '[]');
 }
 

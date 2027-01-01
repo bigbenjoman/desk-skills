@@ -33,6 +33,7 @@ import {
   heldBy,
   latestLine,
 } from '../desk/bin/pass-metrics.mjs';
+import { STAGE7_CONFLICT } from '../desk/bin/fix-tries.mjs';
 import { decideSlots } from '../desk/bin/pass/eligibility.mjs';
 import { conflictNowStep } from '../desk/bin/pass/fix-tries-run.mjs';
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
@@ -652,6 +653,13 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   t('no tries left and no files saved: the next pass saves why, its screen says it, and it audits clean',
     `${audited(Y)} | ${saved.map((x) => x.split('=')[0])} | ${/conflicting files not listed: git could not fetch its branch and main \(fatal: couldn't find remote ref feat\/x\)/i.test(Y.run('shop', 'show', 'SH-5', '--plain').out.replace(/[\s▌]+/g, ' '))}`,
     '0 desk-q audit: shop clean | conflict_now | true');
+  // A ticket not done on that PR, which the pass keeps as stuck_pr: parked by its Stage 7 session's conflict, or held by a person.
+  const { pr_status: atH2, result: _, ...rest } = dirty({ ...now('h2'), pr_status: { ...dirty().pr_status, head: 'h2', red_since: minsAgo(240) } });
+  for (const [what, park] of [['a Stage 7 conflict park', { question: `${STAGE7_CONFLICT} PR #55 conflicts with main` }], ['a hold', { question: 'held by orchestrator: waiting for the price list', kind: 'hold' }]]) {
+    const P = world({ tickets: { 'SH-1': RUNNING, 'SH-5': { ...rest, state: 'parked', lane: 'A', park: { ...park, since: minsAgo(30) }, stuck_pr: { ...atH2, left: 'held', held: true } } }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+    t(`${what}, its PR's conflict tries spent: its screen names the file, and it audits clean`,
+      `${audited(P)} | ${/PR #55 is in conflict with its base in src\/cart\.ts/.test(P.run('shop', 'show', 'SH-5', '--plain').out.replace(/[\s▌]+/g, ' '))}`, '0 desk-q audit: shop clean | true');
+  }
   // The PR last read before its try's worker finished: the conflict that status shows is the one the try was sent for.
   const U = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty({ ...atHead, fix: { try: 1, of: 2, pr: 55, kind: 'conflict', finished: minsAgo(0.5) }, pr_status: { ...dirty().pr_status, head: 'h1' } }) }, line: { held_by: {}, cap: CAP }, agents: LIVE });
   t('DS-2128 a conflict try finished since the PR was read: merging in every view, and it audits clean', shown(U),

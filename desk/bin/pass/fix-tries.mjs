@@ -69,7 +69,7 @@
 //                                       (sweep-redo.mjs rebuildSweep)
 //   tries-usd {key}                     -> the dollars the ticket's fix tries have cost, or null unrecorded
 //   repeat-log {entry}                  a repeated fix try's line in fix-repeat.jsonl (repeatReport)
-import { prStatusOf } from '../batch-state.mjs';
+import { openStatusOf } from '../batch-state.mjs';
 import { prInConflict, resumeConflict, conflictReadsMissing, conflictTries, conflictNowAt, baseHeldAt, besideReview, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, unreadableCall, unfetchedCall, withUnread, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, QUOTES_VERDICT, externalTry, reviewerFeedback, quoteVerdicts, workableWords, lateFix, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS, REPEAT_LABEL, quoteLines } from '../fix-tries.mjs';
 import { countedGate, countedReview, countedStuck, openVerdicts, otherAccount, outsideGaps, placesOn, reviewerVerdicts, staleGate } from '../counted-gate.mjs';
 import { reviewerGated, set, say, waitOn, stepOn, judgeDisputes, verdictHandle } from './shared.mjs';
@@ -376,12 +376,16 @@ const SHA = /^[0-9a-f]{40}$/;
 
 // The `conflict_now` record: the files a PR conflicts on at its head, or why none are named.
 export const conflictNow = ({ pr, head }, files, unread) => ({ pr, head: head ?? null, ...(files?.length ? { files } : { files: [], unread }) });
+// Ticket `t`'s saved record where it lists files read at PR status `ps`'s own head, which a read there that
+// names none keeps; else null.
+export const conflictListAt = (t, ps) => { const c = conflictNowAt(t.conflict_now, ps); return c?.files?.length ? c : null; };
 
 // ---- the files a PR conflicts on now -----------------------------------------
-// Kept each pass on a done ticket whose PR is in conflict after a conflict try, as `conflict_now`
+// Kept each pass on a ticket whose PR is in conflict after a conflict try, as `conflict_now`
 // ({ pr, head, files }), beside its stuck reason and from the read that reason was made from: the one list
 // desk-q's rows and its audit name (desk-q-conflict.mjs conflictShown), whatever file an earlier try was
-// for. A read that names none keeps the list read at the same head, never an older head's; with no list to
+// for. The ticket is done on the PR, or is not and has it kept as stuck_pr with no worker or fix try under
+// way (a Stage 7 conflict park, or one a person holds). A read that names none keeps the list read at the same head, never an older head's; with no list to
 // keep, it records why instead ({ pr, head, files: [], unread }). One no longer in conflict drops it. A
 // conflict try records the same as it is sent (pass/fix-tries-run.mjs sendFixTry).
 // The snapshot: { tickets: [ticket], dry }.
@@ -391,16 +395,15 @@ export const conflictNow = ({ pr, head }, files, unread) => ({ pr, head: head ??
 export function* decideConflictNow(s) {
   if (s.dry) return;
   for (const t of s.tickets) {
-    const ps = prStatusOf(t);
-    if (!ps) continue;
+    const ps = openStatusOf(t);
+    if (!ps || (t.state !== 'done' && (t.state === 'running' || (t.fix && !t.fix.finished)))) continue;
     const was = t.conflict_now ?? null;
     let now = null;
     if (prInConflict(ps) && conflictTries(t.fix_tries).length) {
       const branch = ps.branch ?? t.branch;
       const files = yield { type: 'conflict-files', key: t.key, branch };
-      const kept = conflictNowAt(was, ps);
-      now = !files?.length && kept?.files?.length ? kept
-        : conflictNow(ps, files, files?.length ? null : yield { type: 'conflict-unread', key: t.key, branch });
+      now = (!files?.length && conflictListAt(t, ps))
+        || conflictNow(ps, files, files?.length ? null : yield { type: 'conflict-unread', key: t.key, branch });
     }
     if (JSON.stringify(now) !== JSON.stringify(was)) yield set(t.key, `conflict_now=${JSON.stringify(now)}`);
   }
