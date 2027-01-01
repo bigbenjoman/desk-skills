@@ -19,6 +19,9 @@
 //     cost_per_task         micro, of `currency`, a whole number      time_per_task      seconds
 //     tokens_per_task       tokens, of `token_class`: input, cache_read, cache_write, output or reasoning
 //     local_total_speed     tokens_per_second over every agent, in a result with a `run` (models-store.mjs RUN)
+//     general_index, general_cost_per_task, general_time_per_task, general_tokens_per_task   the same of general tasks,
+//                           which no coding figure is ever read from
+//     general_evaluation.<name>, general_capability.<name>   points, as its source shows them: one named general result
 // A result that is not sound is set aside with why. The same result listed twice refuses the document.
 //
 // A result of another date is another result, so an import never replaces an earlier reading; the same date
@@ -34,18 +37,22 @@ import { readFileSync, statSync } from 'node:fs';
 import { isMain } from './is-main.mjs';
 import { MAX_BYTES, Refused, licensedDocument, only, refuse } from './models-catalogue.mjs';
 import { MISSING, NO_LICENCE, checkedDir, iso, over, sha256, site, text, time, within } from './models-common.mjs';
-import { BASES, LIFECYCLES, RUN_EXTRAS, RUN_FIELDS, TRUST, amend, effortAt, localRun, readModels, unlike, weightsOf } from './models-store.mjs';
+import { BASES, GENERAL_RESULT, LIFECYCLES, RUN_EXTRAS, RUN_FIELDS, TRUST, amend, effortAt, localRun, readModels, unlike, weightsOf } from './models-store.mjs';
 import { same } from './queue-store.mjs';
 
 // ---- a document's results --------------------------------------------------------------------------------
 const PART = /^coding_index\.[a-z0-9][a-z0-9_]*$/;
 const TOKENS = ['input', 'cache_read', 'cache_write', 'output', 'reasoning'];
-const UNITS = { coding_index: ['points'], cost_per_task: ['micro'], time_per_task: ['seconds'], tokens_per_task: ['tokens'], local_total_speed: ['tokens_per_second'] };
-const unitsOf = (metric) => (Object.hasOwn(UNITS, metric) ? UNITS[metric] : PART.test(metric) ? ['points', 'percent', 'share'] : null);
+const UNITS = { coding_index: ['points'], cost_per_task: ['micro'], time_per_task: ['seconds'], tokens_per_task: ['tokens'], local_total_speed: ['tokens_per_second'],
+  general_index: ['points'], general_cost_per_task: ['micro'], general_time_per_task: ['seconds'], general_tokens_per_task: ['tokens'] };
+const unitsOf = (metric) => (Object.hasOwn(UNITS, metric) ? UNITS[metric] : PART.test(metric) ? ['points', 'percent', 'share'] : GENERAL_RESULT.test(metric) ? ['points'] : null);
+const COSTS = ['cost_per_task', 'general_cost_per_task'], TIMES = ['time_per_task', 'general_time_per_task'], TOKEN_COUNTS = ['tokens_per_task', 'general_tokens_per_task'];
 // No task takes no time or money, so a zero of these is a source's blank.
-const NEVER_ZERO = ['cost_per_task', 'time_per_task', 'local_total_speed'];
+const NEVER_ZERO = [...COSTS, ...TIMES, 'local_total_speed', 'general_tokens_per_task'];
 const DETAILS = ['version', 'harness', 'harness_version', 'effort'];
-const figureKey = (f) => (f.token_class ? `${f.metric}.${f.token_class}` : f.metric);
+export const figureKey = (f) => (f.token_class ? `${f.metric}.${f.token_class}` : f.metric);
+// Whether result `r` (resultOf) is of general tasks, not coding ones.
+export const isGeneral = (r) => Object.keys(r.figures).every((k) => k.startsWith('general_'));
 
 function figureFault(f, local) {
   if (!within(f, ['metric', 'value', 'unit', 'currency', 'token_class', 'caveat', 'missing'])) return 'unknown_field';
@@ -54,11 +61,11 @@ function figureFault(f, local) {
   if (!units) return 'unknown_metric';
   if (!units.includes(f.unit)) return 'invalid_unit';
   if ((f.metric === 'local_total_speed') !== local) return 'run_mismatch';
-  if (f.metric === 'cost_per_task' ? !/^[A-Z]{3}$/.test(f.currency ?? '') : f.currency != null) return 'invalid_currency';
-  if (f.metric === 'tokens_per_task' ? !TOKENS.includes(f.token_class) : f.token_class != null) return 'invalid_token_class';
+  if (COSTS.includes(f.metric) ? !/^[A-Z]{3}$/.test(f.currency ?? '') : f.currency != null) return 'invalid_currency';
+  if (TOKEN_COUNTS.includes(f.metric) ? !TOKENS.includes(f.token_class) : f.token_class != null) return 'invalid_token_class';
   if (f.value == null) return MISSING.includes(f.missing) ? null : 'missing_reason';
   if (f.missing != null) return 'missing_reason';
-  if (!Number.isFinite(f.value) || f.value < 0 || (f.metric === 'cost_per_task' && !Number.isSafeInteger(f.value))) return 'invalid_value';
+  if (!Number.isFinite(f.value) || (f.value < 0 && !GENERAL_RESULT.test(f.metric)) || (COSTS.includes(f.metric) && !Number.isSafeInteger(f.value))) return 'invalid_value';
   return f.value === 0 && NEVER_ZERO.includes(f.metric) ? 'zero_value' : null;
 }
 function resultFault(r, now) {
@@ -195,10 +202,11 @@ function resultOf(key, live, all, modelOf, now) {
     held: [...(live.length ? [] : ['retired']), ...(from.every(lapsed) ? ['rights_expired'] : [])] };
 }
 // A model's row at each effort one of its results or routes has: the figures of one result, never mixed from
-// several, an independent one's before a provider's, then one with an index, then the newest. An estimate measures nothing.
+// several, an independent one's before a provider's, then one with an index, then the newest. An estimate measures nothing,
+// and a general result says nothing of coding.
 function effortsOf(results, routes) {
   const trust = (r) => TRUST.indexOf(r.basis);
-  const mine = results.filter((r) => !r.run);
+  const mine = results.filter((r) => !r.run && !isGeneral(r));
   return [...new Set([...mine, ...routes].map((x) => x.effort))].sort((a, b) => effortAt(a) - effortAt(b) || (a < b ? -1 : 1)).map((effort) => {
     const best = mine.filter((r) => r.effort === effort && r.basis !== 'estimate' && !r.held.length && HEADLINES.some((k) => valued(r, k)))
       .sort((a, b) => trust(a) - trust(b) || valued(b, 'coding_index') - valued(a, 'coding_index') || newest(a, b))[0];
@@ -244,7 +252,7 @@ export function compareResults(results) {
   const rank = (key) => {
     const fs = results.map((r) => r.figures[key]);
     if (!fs.every(usable) || new Set(fs.map((f) => `${f.unit} ${f.currency}`)).size > 1) return null;
-    const low = ['cost_per_task', 'time_per_task'].includes(key);
+    const low = [...COSTS, ...TIMES].includes(key);
     return fs.map((f) => 1 + fs.filter((g) => (low ? g.value < f.value : g.value > f.value)).length);
   };
   const keys = [...new Set(results.flatMap((r) => Object.keys(r.figures)))].filter((k) => unitsOf(k));
