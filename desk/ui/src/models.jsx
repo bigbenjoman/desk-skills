@@ -58,7 +58,7 @@ function Bar({ parts, className = '' }) {
 // ---- what every view shares ----------------------------------------------------------------------------
 const indexCredits = (items) => creditsOf(items.flatMap((m) => m.efforts.map((e) => e.source)));
 
-// Memoised, as the pick is: both read every model, which a keystroke in the search changes nothing of.
+// Memoised: it reads every model, which a keystroke in the search changes nothing of.
 const Credit = memo(function Credit({ body, children }) {
   const { ranking, items, fx } = body;
   const rate = fx?.[ranking.currency];

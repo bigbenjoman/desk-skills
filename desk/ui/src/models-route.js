@@ -38,7 +38,7 @@ const nextOf = ({ held, catalogue_held }) => (held.includes('prohibited_model') 
 export const eligibility = (r) => (!r.runnable ? r.covered ? { word: 'Held', tone: 'warn' } : { word: 'Not eligible', tone: 'plain' }
   : r.held.length ? { word: 'Check quota', tone: 'warn' } : { word: 'Eligible', tone: 'good' });
 
-const ORDER = { balance: 'on balance', plan: 'on your plans',quality: 'for quality', cost: 'for cost', speed: 'for speed' };
+const ORDER = { balance: 'on balance', plan: 'on your plans', quality: 'for quality', cost: 'for cost', speed: 'for speed' };
 // Why a route is recommended for model `m` (a row of the catalogue ranked by `order`), or is not.
 export function rationale(r, m, order) {
   const why = whyOf(r);

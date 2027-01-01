@@ -2,7 +2,7 @@
 // score and source is made up. tests/test_desk_ui_models.mjs checks the shapes on the server's side.
 const HOUR = 60 * 60 * 1000, DAY = 24 * HOUR;
 export const SOURCE = { site: 'bench.example', licence: 'Example terms', attribution: 'Example Bench' };
-const WEIGHTS = { balance: [50, 25, 25], plan: [67, 0, 33],quality: [80, 10, 10], cost: [30, 60, 10], speed: [30, 10, 60] };
+const WEIGHTS = { balance: [50, 25, 25], plan: [67, 0, 33], quality: [80, 10, 10], cost: [30, 60, 10], speed: [30, 10, 60] };
 
 export const unmeasured = (name) => ({ effort: name, measured: false, harness: null, version: null, basis: null, coding_index: null, cost_micro: null, currency: null, cost_caveat: false, time_s: null, as_of: null, source: null, score: null, exact: null });
 // A route given no effort is one at each of its model's (model): `effort: null` is one that sets none.

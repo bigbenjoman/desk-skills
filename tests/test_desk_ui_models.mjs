@@ -195,9 +195,9 @@ t('DS-2144 AC3 no score or place is other than it was with every subscription la
 const balance = await read('/api/models?order=balance');
 t('AC4 the reply names the weights, the version and when the scores were read', balance.ranking, { order: 'balance', weights: { coding_index: 50, cost: 25, time: 25 }, log_scale: ['cost', 'time'], version: '2.1', basis: 'independent', harness: 'claude', currency: 'USD',
   scores_read_at: AT, sources: ['bench.example'] });
-t('AC4 a model that is the best of every one at each figure scores 100, though it cannot be run',balance.items[0].release === 'far' && balance.items[0].efforts[0].score, 100);
+t('AC4 a model that is the best of every one at each figure scores 100, though it cannot be run', balance.items[0].release === 'far' && balance.items[0].efforts[0].score, 100);
 const pro = balance.items.find((i) => i.release === 'pro');
-t('AC4 every measured effort is there, best first, and one with no result reads as not measured', pro.efforts.map((e) => [e.effort, e.measured, e.score, e.coding_index]), [['medium', true, 47.5, 50], ['high', true, 20, 60],['low', false, null, null]]);
+t('AC4 every measured effort is there, best first, and one with no result reads as not measured', pro.efforts.map((e) => [e.effort, e.measured, e.score, e.coding_index]), [['medium', true, 47.5, 50], ['high', true, 20, 60], ['low', false, null, null]]);
 const old = balance.items.find((i) => i.release === 'old');
 t('AC1 one measured on an older version has no rank and comes after every one that has', [old.rank, old.efforts[0].coding_index, balance.items.slice(0, 3).every((i) => i.rank), balance.items.slice(3).some((i) => i.rank)], [null, 99, true, false]);
 
