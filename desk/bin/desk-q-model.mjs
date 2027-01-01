@@ -5452,8 +5452,7 @@ export function reviewWaitSegs(w, pr) {
   return pr ? [[`#${pr}`, PR_SGR], [' · ', null], [text, WARN]] : [[text, WARN]];
 }
 
-// WHAT IT NEEDS in coloured runs. A ticket not done on its PR, that PR in conflict with no conflict try left,
-// says so after its own reason (desk-q-conflict.mjs conflictSaid).
+// WHAT IT NEEDS in coloured runs. A ticket not done on its PR says that PR's conflict last (conflictSaid).
 export function needSegs(r, x, now = Date.now(), max = Infinity) {
   if (x.pr) return prSegs(r, x.t, now, max);
   const own = ticketSegs(r, x), said = conflictSaid(x.t);
@@ -6068,9 +6067,7 @@ function warningsOf(t, tr, lane) {
   if (extra.length) out.push(`Its branch changes ${extra.length} file${extra.length === 1 ? '' : 's'} outside its triaged scope: ${extra.join(', ')}.`);
   if (t.spec_check?.ok === false) out.push(`The last pass found its acceptance specs not done: ${(t.spec_check.problems ?? []).join('; ') || 'no detail recorded'}.`);
   if (t.spawn_failed) out.push('Its last worker did not start, so no worker ran.');
-  // A ticket done on its PR has this in the page's first lines (moveOf).
-  const conflict = t.state === 'done' ? null : conflictSaid(t);
-  if (conflict) out.push(`${conflict}.`);
+  if (t.state !== 'done' && conflictSaid(t)) out.push(`${conflictSaid(t)}.`); // a done one's is in moveOf's text
   return out;
 }
 
