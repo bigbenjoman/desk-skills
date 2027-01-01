@@ -13,7 +13,7 @@ import {
   ranAtPass,
 } from './desk-q-audit.mjs';
 import { passCap } from './desk-q-cap.mjs';
-import { conflictLeft } from './desk-q-conflict.mjs';
+import { conflictLeft, conflictUnlisted } from './desk-q-conflict.mjs';
 import {
   costsJson,
   homeJson,
@@ -168,11 +168,11 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
     finishing: all.filter((x) => x.k === 'finishing').map((x) => ({ key: x.t.key, fix: x.t.fix ?? null })),
     // Each PR in conflict with no conflict try left and none in flight, by the pass's own test
     // (desk-q-conflict.mjs conflictLeft: both tries made, the repair cap reached, or a try already made at
-    // its head): its group, the files it conflicts on now, as its row names them, and what shows it, its Queue row
+    // its head): its group, the files it conflicts on now, as its row names them, or why none are (`unlisted`), and what shows it, its Queue row
     // (whose need column is cut short) and its own screen.
     spent: all.map((x) => ({ ...x, files: x.t.result?.pr ? conflictLeft(x.t) : null })).filter((x) => x.files)
       .map((x) => ({ key: x.t.key, pr: x.t.result.pr, group: groupOf(x.k),
-        files: x.files,
+        files: x.files, unlisted: conflictUnlisted(x.t),
         row: [...(queue ? queue.rows.map(textOf).filter((l) => l.includes(`#${x.t.result.pr} `)) : []),
           ...lines.filter((l) => l.view === `ticket ${x.t.key}`).map((l) => l.text)].join('\n') })),
     countsLine: place.q ? (queueHead[0] ?? null) : null,

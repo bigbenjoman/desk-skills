@@ -84,6 +84,9 @@ export const RUN_FIELDS = Object.keys(RUN);
 // run, which tells one test from the same test run again.
 export const RUN_EXTRAS = ['preset', 'setup', 'row'];
 export const localRun = (v) => within(v, [...RUN_FIELDS, ...RUN_EXTRAS]) && Object.entries(RUN).every(([k, ok]) => v[k] === null || ok(v[k])) && RUN_EXTRAS.every((k) => v[k] === undefined || text(v[k]));
+// The metric of one named general evaluation's or capability's result, the only figure that may be below zero: some take
+// points off for a wrong answer.
+export const GENERAL_RESULT = /^general_(?:evaluation|capability)\.\S(?:.*\S)?$/;
 // Whose figure an observation is: the provider's own, an independent benchmark's, or an estimate.
 export const BASES = ['provider', 'independent', 'estimate'];
 // Whose figure is gone by first. `unstated` is one kept before an observation said whose it was.
@@ -128,7 +131,7 @@ const TABLES = {
     pool_id: ref('pools'), window: must(text), model_ids: mayRefs('models'), used: may(amount), limit: may(amount), unit: must(text), resets_at: may(time), observed_at: must(time), expires_at: may(time) } },
   observations: { key: ['id'], fields: {
     model_id: ref('models'), route_id: mayRef('routes'), source: must(source), as_of: must(time), harness: may(text), effort: may(text), metric: must(text), metric_version: may(text),
-    value: may(amount), unit: must(text), currency: may(text), token_class: may(text), tier: may(text),
+    value: may(Number.isFinite), unit: must(text), currency: may(text), token_class: may(text), tier: may(text),
     basis: optional(must(oneOf(...BASES))), harness_version: optional(may(text)), run: optional(must(localRun)), caveat: optional(must(oneOf(true))) } },
 };
 const keyPart = (r, k) => (k === 'tools' && Array.isArray(r[k]) ? [...r[k]].sort() : k === 'subscription' ? [r[k]?.kind, r[k]?.name] : r[k] ?? null);
@@ -186,6 +189,7 @@ export function snapshotProblems(snapshot, owner, { subs = null, was = null } = 
     }
   }
   for (const o of tables.observations) if (at.routes.has(o.route_id) && at.routes.get(o.route_id).model_id !== o.model_id) say('orphan_reference', 'observations', o, 'route_id is another model\'s route');
+  for (const o of tables.observations) if (o.value < 0 && !GENERAL_RESULT.test(o.metric)) say('invalid_field', 'observations', o, 'value');
   for (const o of tables.observations) if (o.currency != null && ((o.value != null && !Number.isSafeInteger(o.value)) || !/^micro(_per_[a-z0-9_]+)?$/.test(o.unit))) say('invalid_field', 'observations', o, 'a price is a whole number of millionths, its unit micro or micro_per_…');
   if (subs) poolProblems(tables.entitlements, subs, was, say);
   if (was) {

@@ -176,21 +176,28 @@ t('AC1 a revision two days old is stale, and what it entitled has expired', [age
 // A limit no later read asks for: an answer held from here would still be fresh once the clock goes back.
 const expired = [await read('/api/models?order=cost&limit=50'), await read('/api/models?order=quality&limit=50')];
 t('AC4 with none that can be run the orders still differ, over every model, at each one\'s best effort', expired.map((r) => r.items.slice(0, 3).map((i) => [i.release, i.best_effort])), [[['far', 'high'], ['open', 'high'], ['pro', 'medium']], [['far', 'high'], ['pro', 'high'], ['open', 'high']]]);
-t('AC4 and the reply still says when the scores were read', expired.map((r) => [r.ranking.over, r.ranking.scores_read_at]), [['all', AT], ['all', AT]]);
+t('AC4 and the reply still says when the scores were read', expired.map((r) => r.ranking.scores_read_at), [AT, AT]);
 now -= 3 * 24 * 3600e3;
 
-// ---- AC4: ranks. pro is 60 for $4 in 1600 s at high and 50 for $2 in 400 s at medium; open is 40 for $1 in 800 s.
+// ---- AC4: ranks. pro is 60 for $4 in 1600 s at high and 50 for $2 in 400 s at medium; open is 40 for $1 in 800 s. far, which
+// cannot be run, is 90 for $1 in 400 s, so it is the best of each.
 const ranked = async (order, more = '&runnable=true') => { const r = await read(`/api/models?order=${order}${more}`); return r.items.filter((i) => i.rank).map((i) => [i.release, i.best_effort, i.efforts[0].score]); };
-t('AC4 balance', await ranked('balance'), [['pro', 'medium', 62.5], ['open', 'high', 37.5]]);
-t('AC4 quality', await ranked('quality'), [['pro', 'high', 80], ['open', 'high', 15]]);
-t('AC4 cost', await ranked('cost'), [['open', 'high', 65], ['pro', 'medium', 55]]);
-t('AC4 speed', await ranked('speed'), [['pro', 'medium', 80], ['open', 'high', 40]]);
+t('AC4 balance', await ranked('balance'), [['pro', 'medium', 47.5], ['open', 'high', 37.5]]);
+t('AC4 quality', await ranked('quality'), [['pro', 'high', 32], ['open', 'high', 15]]);
+t('AC4 cost', await ranked('cost'), [['open', 'high', 65], ['pro', 'medium', 46]]);
+t('AC4 speed', await ranked('speed'), [['pro', 'medium', 71], ['open', 'high', 40]]);
+t('DS-2144 AC4 on your plans', await ranked('plan'), [['pro', 'medium', 46.4], ['open', 'high', 16.5]]);
+const plan = (await read('/api/models?order=plan')).ranking;
+t('DS-2144 AC4 which gives the API cost no weight', [plan.weights, plan.log_scale], [{ coding_index: 67, cost: 0, time: 33 }, ['time']]);
+// Every score of one answer, in its order.
+const scoresIn = (r) => r.items.filter((i) => i.rank).map((i) => [i.release, i.rank, i.efforts.map((e) => [e.effort, e.exact])]);
+t('DS-2144 AC3 no score or place is other than it was with every subscription lapsed', [scoresIn(await read('/api/models?order=cost')), scoresIn(await read('/api/models?order=quality'))], expired.map(scoresIn));
 const balance = await read('/api/models?order=balance');
-t('AC4 the reply names the weights, the version and when the scores were read', balance.ranking, { order: 'balance', weights: { coding_index: 50, cost: 25, time: 25 }, log_scale: ['cost', 'time'], over: 'runnable', version: '2.1', basis: 'independent', harness: 'claude', currency: 'USD',
+t('AC4 the reply names the weights, the version and when the scores were read', balance.ranking, { order: 'balance', weights: { coding_index: 50, cost: 25, time: 25 }, log_scale: ['cost', 'time'], version: '2.1', basis: 'independent', harness: 'claude', currency: 'USD',
   scores_read_at: AT, sources: ['bench.example'] });
-t('AC4 a model better than any that can be run scores no more than 100', balance.items[0].release === 'far' && balance.items[0].efforts[0].score, 100);
+t('AC4 a model that is the best of every one at each figure scores 100, though it cannot be run', balance.items[0].release === 'far' && balance.items[0].efforts[0].score, 100);
 const pro = balance.items.find((i) => i.release === 'pro');
-t('AC4 every measured effort is there, best first, and one with no result reads as not measured', pro.efforts.map((e) => [e.effort, e.measured, e.score, e.coding_index]), [['medium', true, 62.5, 50], ['high', true, 50, 60], ['low', false, null, null]]);
+t('AC4 every measured effort is there, best first, and one with no result reads as not measured', pro.efforts.map((e) => [e.effort, e.measured, e.score, e.coding_index]), [['medium', true, 47.5, 50], ['high', true, 20, 60], ['low', false, null, null]]);
 const old = balance.items.find((i) => i.release === 'old');
 t('AC1 one measured on an older version has no rank and comes after every one that has', [old.rank, old.efforts[0].coding_index, balance.items.slice(0, 3).every((i) => i.rank), balance.items.slice(3).some((i) => i.rank)], [null, 99, true, false]);
 
@@ -420,21 +427,27 @@ t('DS-1887 its answer holds no run\'s own cost, no ticket and no other owner', [
 // ---- AC2, AC3: another revision, then one that cannot be trusted
 const second = structuredClone(snapshot);
 Object.assign(second.models[0], { lifecycle: 'deprecated', version: 2 });
-// Two more that cannot be run, both past the best that can: cheap is $0.10 at high and $0.20 at low, mid $0.50.
-const CHEAP = 6, MID = 7;
-second.models.push(model(CHEAP, 'cheap', null), model(MID, 'mid', null));
-second.observations.push(...scores(CHEAP, 'low', 45, 0.2, 400), ...scores(CHEAP, 'high', 45, 0.1, 400), ...scores(MID, 'high', 55, 0.5, 400));
+// Three more that cannot be run: cheap is $0.10 at high and $0.20 at low, mid $0.50, and unpriced has no cost.
+const CHEAP = 6, MID = 7, UNPRICED = 9;
+second.models.push(model(CHEAP, 'cheap', null), model(MID, 'mid', null), model(UNPRICED, 'unpriced', null));
+second.observations.push(...scores(CHEAP, 'low', 45, 0.2, 400), ...scores(CHEAP, 'high', 45, 0.1, 400), ...scores(MID, 'high', 55, 0.5, 400),
+  ...scores(UNPRICED, 'high', 70, 1, 800).filter((o) => o.metric !== 'cost_per_task'));
 t('a second revision is sound', publish('acme', second, { subs, now }), { rev: 2, problems: [] });
 t('AC2 a cursor from the revision before is refused', await refused(`/api/models?limit=5&cursor=${cursor}`), [409, 'cursor_stale']);
 t('performance resolved against an older revision is stale', (await read('/api/performance')).stale, true);
 const beyond = await read('/api/models?order=cost');
-t('AC4 models past the best that can be run keep the order asked for, each at its best effort, though all show 100', beyond.items.slice(0, 3).map((i) => [i.release, i.best_effort, i.efforts[0].score]), [['cheap', 'high', 100], ['far', 'high', 100], ['mid', 'high', 100]]);
-t('DS-1885 and each effort carries the exact score that ranks it', beyond.items.slice(0, 3).map((i) => i.efforts[0].exact).every((x, i, all) => x > 100 && (i === 0 || x < all[i - 1])), true);
+t('AC4 models that cannot be run are ranked with the rest, each at its best effort', beyond.items.slice(0, 3).map((i) => [i.release, i.best_effort, i.efforts[0].score]), [['cheap', 'high', 73], ['far', 'high', 62.55], ['mid', 'high', 52.82]]);
+t('DS-1885 and each effort carries the exact score that ranks it', beyond.items.slice(0, 3).map((i) => i.efforts[0]).every((e, i, all) => Math.abs(e.exact - e.score) <= 0.005 && (i === 0 || e.exact < all[i - 1].exact)), true);
+const unpriced = async (order) => { const m = (await read(`/api/models?order=${order}`)).items.find((i) => i.release === 'unpriced'); return [m.rank, m.efforts[0].score]; };
+t('DS-2144 AC4 one with no API price is ranked on your plans, and by no order that weighs the cost', [await unpriced('plan'), await unpriced('balance')], [[2, 56.7], [null, null]]);
+const byPlan = await read(`/api/compare?ids=${at(UNPRICED, 'high')},${at(FAR, 'high')}&order=plan&harness=any`);
+t('DS-2144 AC4 and compares in that order', [byPlan.status, byPlan.items.map((i) => i.figures.coding_index)], [200, [70, 90]]);
 const third = structuredClone(second);
 third.entitlements = third.entitlements.filter((e) => e.id === id(64));
 t('a third, with one model that can be run, is sound', publish('acme', third, { subs, now }), { rev: 3, problems: [] });
 const [lone, best] = [await read('/api/models?order=cost'), await read('/api/models?order=quality')];
-t('AC4 with one model that can be run the orders still differ, over every model', [lone.items[0].release, best.items[0].release, lone.ranking.over], ['cheap', 'far', 'all']);
+t('AC4 with one model that can be run the orders still differ', [lone.items[0].release, best.items[0].release], ['cheap', 'far']);
+t('DS-2144 AC3 a subscription fewer moves no score and no place', [lone.items.filter((i) => i.runnable).length < beyond.items.filter((i) => i.runnable).length, scoresIn(lone)], [true, scoresIn(beyond)]);
 // Whose figure one is, and whether it may still be used: all of these would come first if they were ranked.
 const fourth = structuredClone(third);
 const lapsed = { url: 'https://bench.example/agents', sha256: 'b'.repeat(64), licence: 'Example terms', attribution: 'Example Bench', rights_until: AT };
