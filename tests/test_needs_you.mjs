@@ -6017,6 +6017,14 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-1861 AC1 the PR waiting on an approval is still listed once, for its reviewer', `${st.of('U-1')?.fyi} ${st.of('U-1')?.owner}`, 'true Chris Anthony');
   t('DS-1861 AC2 the stuck PR names its assignee as its owner', `${st.of('stuck-pr:U-2')?.owner} ${st.of('stuck-pr:U-2')?.need.endsWith("This is Chris Anthony's step, not yours: its ticket is assigned to them in Jira.")}`, 'Chris Anthony true');
 
+  // A ticket not done on its PR, that PR in conflict with its conflict try spent: its park and its stuck PR each name the file.
+  put('spent2145', { port: 4877, beat: 1, supervised: true, merge: 'yes', owner: 'Avery Dev', tickets: {
+    'C-1': { ...parked('A', 30, 'Which plan name goes on the invoice?'), fix_tries: [{ try: 1, head: 'h236', kind: 'conflict' }], conflict_now: { pr: 236, head: 'h236', files: ['src/cart.ts'] },
+      stuck_pr: { pr: 236, state: 'OPEN', isDraft: false, mergeable: 'CONFLICTING', mergeState: 'DIRTY', head: 'h236', checks: [], at: minsAgo(1), red_since: minsAgo(240), left: 'held', held: true } },
+  } });
+  const spent = split('spent2145'), IN_CART = 'PR #236 is in conflict with its base in src/cart.ts.';
+  t('a parked ticket\'s PR in conflict with no conflict try left: both its items name the file', ['C-1', 'stuck-pr:C-1'].map((k) => spent.of(k)?.need.endsWith(IN_CART)).join(), 'true,true');
+
   // So is a PR the merge driver left unmerged (merge_stall), but for one no ticket has, kept on a ticket waiting behind it.
   const headOf = (pr) => String(pr).repeat(13); // sameHead compares no head under 7 characters
   const stalledPr = (pr, more = {}) => ({ ...greenPr(pr), pr_status: { ...greenPr(pr).pr_status, head: headOf(pr) }, merge_stall: { pr, head: headOf(pr), why: 'read live it is clean and green', said: null, since: Date.parse(minsAgo(240)), at: minsAgo(1), ...more } });
