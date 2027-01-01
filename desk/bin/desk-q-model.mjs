@@ -6068,6 +6068,9 @@ function warningsOf(t, tr, lane) {
   if (extra.length) out.push(`Its branch changes ${extra.length} file${extra.length === 1 ? '' : 's'} outside its triaged scope: ${extra.join(', ')}.`);
   if (t.spec_check?.ok === false) out.push(`The last pass found its acceptance specs not done: ${(t.spec_check.problems ?? []).join('; ') || 'no detail recorded'}.`);
   if (t.spawn_failed) out.push('Its last worker did not start, so no worker ran.');
+  // A ticket done on its PR has this in the page's first lines (moveOf).
+  const conflict = t.state === 'done' ? null : conflictSaid(t);
+  if (conflict) out.push(`${conflict}.`);
   return out;
 }
 
