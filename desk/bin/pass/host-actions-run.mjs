@@ -200,7 +200,7 @@ export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slu
     rewait(tickets) {
       const moved = new Set();
       const waited = (t) => {
-        const r = t?.state === 'parked' && !t.park.claim?.session && !isHeld(t) ? hostResultOf(t.park.clears_when) : null;
+        const r = t?.state === 'parked' && t.park && !t.park.claim?.session && !isHeld(t) ? hostResultOf(t.park.clears_when) : null;
         if (r?.key !== t?.key || r.handler === INSTALL_ID) return null;
         try { if (existsSync(condPath(t.park.clears_when, { worktree: t.worktree, state }))) return null; } catch { /* no folder to look in: not there */ }
         return r;

@@ -608,6 +608,10 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   const there = pass('HT-5', REAL['DS-2046'], waits('HT-5'));
   there.step();
   t('DS-2148 a file that is there is left for its own check to clear', j([there.ticket.park.clears_when, there.requeued]), j([waits('HT-5'), []]));
+  const bare = pass('HT-6', '');
+  bare.ticket.park = null;
+  bare.step();
+  t('DS-2148 a parked ticket with no park recorded is left alone', j([bare.ticket.park, bare.requeued, bare.report]), j([null, [], { parked: [], clears: [] }]));
 }
 
 // DS-1162: the gateway broker makes one capped AI Gateway call with the repo's test key, on input the
