@@ -35,7 +35,6 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { OWNERS, columns, isRealDay, localDay, splitRow, unquote, vendorKind } from './machine.mjs';
 import { ENDPOINTS, OPENCODE_GO, endpointRow, isEndpointKind, servesModel } from './endpoint-subscriptions.mjs';
 import { tokenCount } from './model-windows.mjs';
-import { limitName, resetText } from './usage-limit.mjs';
 
 export const TOOLS = Object.freeze(['claude', 'codex']);
 // An endpoint subscription (endpoint-subscriptions.mjs) is an API key, one file per subscription under
@@ -930,20 +929,12 @@ export function demotedBy(logins, { tool, name, rule }) {
 }
 
 // ---- changing the default --------------------------------------------------------------------
-// Refuses to move work off Claude login `from` to another Claude account while `from` is at a usage
-// limit: that would carry work around the limit. `stays` is what the login remains until it resets.
-function refuseRotation(from, limitOf, stays) {
-  const limit = limitOf(from);
-  if (limit) throw new Error(`logins: claude ${from.name} is at ${limitName(limit.type)} until ${resetText(limit.resetsAt)}, and desk does not rotate Claude logins around a usage limit: it stays ${stays} until then`);
-}
 // The file's text, in default and unused, with `who` as its tool's one default and its previous
 // default unused; a login set off stays off. `who` is a login's name or, for Claude, the account its
 // folder is signed in to (any case). A login the file does not list is added as setRule adds one.
-// Another Claude login is never made the default while the current one is at a usage limit
-// (refuseRotation). `limitOf(login)` is the limit the current default is at now,
-// { type, resetsAt }, or null (usage-probe.mjs loginLimit); a caller that reads none passes nothing.
+// A person may change it at any time, the current one at a usage limit included; desk itself never does.
 //   -> { text, login, was: the tool's previous default, or null }, or throws with the reason
-export function setDefault(subs, { tool, who, limitOf = () => null }) {
+export function setDefault(subs, { tool, who }) {
   if (!TOOLS.includes(tool)) throw new Error(`logins: tool "${tool}" is neither claude nor codex`);
   const moved = migrateSubscriptions(subs);
   const key = String(who ?? '').trim();
@@ -961,7 +952,6 @@ export function setDefault(subs, { tool, who, limitOf = () => null }) {
   const was = defaultOf(moved.logins, tool);
   const r = writeRule(moved, { tool, name, rule: 'in rotation', check: () => null });
   const changes = was && was.dir !== r.login.dir ? was : null;
-  if (tool === 'claude' && changes) refuseRotation(changes, limitOf, 'the default');
   return { text: r.text, login: r.login, was: changes };
 }
 
@@ -1249,16 +1239,15 @@ export const roleDefault = (subs, role) => (role === 'coding' ? (subs.coder ? pi
 export const claudeDefaultSubscription = (subs) => repoSubscription({ ...subs, go: [], coder: null }, { value: 'default', source: 'default' });
 // The file's text with subscription `s` the coding default: a Go row by its Rule cell, which every other
 // Go row loses; a Codex login by the Coding table, leaving the Codex default (which reviews) as it was; a
-// Claude login as its tool's default, refused while the Claude default is at a usage limit
-// (setDefault's `limitOf`). Each drops what the others marked.
+// Claude login as its tool's default. Each drops what the others marked.
 //   -> { text, was: the coding default before, or null }
-export function setCodingDefault(subs, s, { limitOf } = {}) {
+export function setCodingDefault(subs, s) {
   noErrors(subs);
   if (isEndpointKind(s.tool) && s.tool !== GO) throw new Error(`${subLabel(s)} is ${aKind(s.tool)} subscription, which codes only for a repo pinned to it, never as the coding default: desk-env subscription set <repo> coding <n>`);
   const was = roleDefault(subs, 'coding');
   const go = (subs.go ?? []).map((g) => ({ ...g, ...(s.tool === GO && g.dir === s.dir ? asGoDefault : asGoUnused) }));
   const text = s.tool === GO ? write(subs, { go, coder: null }) : s.tool === 'codex' ? write(subs, { go, coder: pinOf(s) })
-    : setDefault({ ...subs, go, coder: null }, { tool: s.tool, who: s.name, limitOf }).text;
+    : setDefault({ ...subs, go, coder: null }, { tool: s.tool, who: s.name }).text;
   return { text, was: was && !(was.tool === s.tool && was.dir === s.dir) ? was : null };
 }
 // The file's text with subscription `s` the reviews default: a Codex login as its tool's default, with
@@ -1386,22 +1375,15 @@ export function emailPin(subs, email, l = subscriptionLogin(subs, email) ?? offS
 
 // The file's text with `slug`'s `role` pinned to `pin` ({ kind, name } or a Claude account's { email }),
 // or following the default with null. A row left with no pin stays, as `-`, so the repo's config row
-// is never read again. A coding change, back to the default included, that would move the repo from one
-// Claude account to another is refused while the login it codes on now is at a usage limit (`limitOf`,
-// as setDefault takes it).   -> { text, was: its pin, or null }
+// is never read again.   -> { text, was: its pin, or null }
 export const pinOf = (s) => ({ kind: s.tool, name: s.name });
-export function setRepoPin(subs, { slug, role, pin, limitOf = () => null }) {
+export function setRepoPin(subs, { slug, role, pin }) {
   noErrors(subs);
   const repos = (subs.repos ?? []).map((r) => ({ ...r }));
   let r = repos.find((x) => x.slug === slug);
   if (!r) { r = { slug, coding: null, reviews: null }; repos.push(r); }
   const was = r[role];
   r[role] = pin ?? null;
-  if (role === 'coding') {
-    const from = repoRole(subs, slug, role), to = repoRole({ ...subs, repos }, slug, role).sub;
-    const sameAccount = (a, b) => a.dir === b.dir || (accountOf(a) !== null && accountOf(a) === accountOf(b));
-    if (from.sub?.tool === 'claude' && to?.tool === 'claude' && !sameAccount(from.sub, to)) refuseRotation(from.sub, limitOf, from.pinned ? `${slug}'s coding pin` : 'the default');
-  }
   return { text: write(subs, { repos, pinsMigrated: true }), was };
 }
 // The file's text with a Repos table that adds, for each of `rows` ({ slug, value }: a config
