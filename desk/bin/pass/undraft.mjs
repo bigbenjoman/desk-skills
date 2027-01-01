@@ -190,7 +190,7 @@ export function* decideRenames(snap) {
 //   reviewerMismatch     whether the reviewer check fails only because its gate counts another account
 //   outage        the outage step's held checks (pass/fix-tries.mjs decideOutage), or null
 //   outageRerun   the PRs that step re-ran as a hold cleared: each waits for that run, with no fix try
-//   reads         the readers undraftCall and the fix tries call as they need them (pass.mjs's):
+//   reads         the readers undraftCall and the fix tries call as they need them (pass/undraft-step.mjs's):
 //                 untriggered, runOf, fault, stale, draftSkips, onReady, runnerWait, runsAfter (undraftCall's), baseMoves(t, head) -> { carry,
 //                 scope, baseMerge, mergedOnly, behind }, driver(n, head) (the merge driver's rerun record),
 //                 seatWait(head) (codex-login.mjs), built(n, head), evidenceRun(n, head), missingShots(body, t) (the files body's cells

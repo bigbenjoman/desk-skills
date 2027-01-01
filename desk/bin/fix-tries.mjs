@@ -476,8 +476,8 @@ const stateClears = (kind) => (kind === 'verdict'
 // its own outage, not the title. null for any other line.
 const MISSING_KEY = /\b(?:no|missing|without|must (?:contain|include|have))\b[^.\n]{0,40}\b(?:key|ticket)\b/i;
 const KEY_PLACE = /\b(?:title|label)\b/i;
-// A stuck call that names one carries `waiver`, those checks' names, for the pass's label backstop (pass.mjs
-// addWaiverLabel), which adds the label itself under §3 pr-edit to a PR desk opened with no ticket key.
+// A stuck call that names one carries `waiver`, those checks' names, for the pass's label backstop
+// (pass/fix-tries-step.mjs addWaiverLabel), which adds the label itself under §3 pr-edit to a PR desk opened with no ticket key.
 const KEY_GATE = 'a PR-title gate wanting a ticket key or a waiver label';
 const withWaiver = (c, names) => (c?.call === 'stuck' && names.length ? { ...c, waiver: names } : c);
 export function missingKeyClears(lines, label, kind = null) {

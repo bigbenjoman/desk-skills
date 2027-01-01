@@ -13,7 +13,6 @@ import {
   conflictNowStep,
   fixReads,
   humanSeen,
-  importOnlyIn,
   readFeedback,
   recordPosted,
   scopeOutside,
@@ -110,15 +109,6 @@ t('DS-1799 fixReads gives fixCall the stale-base read', readsOf(readsCtx()).ctx.
   t('DS-2087 a branch already read this pass is not read again', j(step([['task/K-2', { tree: 'x', files: ['src/b.ts'] }]])), j([[[`conflict_now=${j({ pr: 702, head: HEAD, files: ['src/b.ts'] })}`]], 0, []]));
   t('DS-2087 one no step read is read from git, and a failed read records nothing', j(step([])), j([[], 1, []]));
   t('DS-2087 a dry run records nothing', j(step([['task/K-2', { tree: 'x', files: ['src/b.ts'] }]], true)), j([[], 0, []]));
-}
-
-// Which of a branch's conflicting files conflict on import lines only, read from its merged tree.
-{
-  const hunk = (a, b) => `<<<<<<< ours\n${a}\n||||||| base\n=======\n${b}\n>>>>>>> theirs\n`;
-  const blobs = { 'tree1:a.mjs': hunk("import { a } from './a.mjs';", "import { b } from './b.mjs';"), 'tree1:b.mjs': hunk('const a = 1;', 'const a = 2;') };
-  const ctx = { main: T, CONFLICT_TREES: new Map([['task/K-2', { tree: 'tree1', files: [] }]]), shOut: (cmd, args) => ({ ok: args.at(-1) in blobs, out: blobs[args.at(-1)] ?? '' }) };
-  t('only the file whose conflicts are all on imports is named, not one git will not show', j(importOnlyIn(ctx, 'task/K-2', ['a.mjs', 'b.mjs', 'gone.mjs'])), '["a.mjs"]');
-  t('a branch no step read names none', j(importOnlyIn(ctx, 'task/K-3', ['a.mjs'])), '[]');
 }
 
 // A PR's reviews that cannot be read say why, and reviews read say nothing.

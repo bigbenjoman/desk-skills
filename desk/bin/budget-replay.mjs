@@ -54,7 +54,7 @@
 // named with the caller's mutation sites.
 import { NO_FILE_MENTIONS } from './claude-policy.mjs';
 import { claudeHold } from './worker-policy.mjs';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -442,9 +442,9 @@ export const isFreeCall = (r) => r?.cmd === 'api rate_limit';
 // from before the wrapper wrote one), so its query, the only thing that tells a read from a write, is lost.
 export const isUnknownCall = (r) => r?.cmd === 'api graphql' && typeof r?.read !== 'boolean'
   && holdsRead({ role: r?.role, args: ['api', 'graphql'], read: true });
-// The GraphQL mutations a caller's own source sends: lines outside a comment spelling `mutation(` or
-// `mutation {`, as a query passed to `gh api graphql` does (pass.mjs's thread reply and resolve, the merge
-// driver's resolve). -> the count, or null where `caller` (a file name as callerOf logs it) is not a file in
+// The GraphQL mutations a caller's own source sends, the modules in the folder named after it (pass.mjs's
+// pass/) included: lines outside a comment spelling `mutation(` or `mutation {`, as a query passed to
+// `gh api graphql` does (the pass's thread reply and resolve, the merge driver's resolve). -> the count, or null where `caller` (a file name as callerOf logs it) is not a file in
 // `dir`, desk's bin folder, so it cannot be judged.
 const BIN = dirname(fileURLToPath(import.meta.url));
 const MUTATION_SITE = /(?<![_A-Za-z])mutation\s*[({]/;
@@ -452,7 +452,11 @@ const COMMENT_LINE = /^\s*(?:\/\/|#|\*|\/\*)/;
 export function mutationSites(caller, { dir = BIN } = {}) {
   if (!caller || /[/\\]/.test(caller) || caller.startsWith('.')) return null;
   const text = readText(join(dir, caller));
-  return text == null ? null : text.split('\n').filter((l) => !COMMENT_LINE.test(l) && MUTATION_SITE.test(l)).length;
+  if (text == null) return null;
+  const own = join(dir, caller.replace(/\.[^.]*$/, ''));
+  let modules = [];
+  try { modules = readdirSync(own).filter((f) => f.endsWith('.mjs')).map((f) => readText(join(own, f)) ?? ''); } catch { /* no folder of its own */ }
+  return [text, ...modules].flatMap((x) => x.split('\n')).filter((l) => !COMMENT_LINE.test(l) && MUTATION_SITE.test(l)).length;
 }
 // The episode in `records` (readCallLog's) replayed under the refusal hold. The hold starts at the first
 // refusal (isRefused, else the first failed API call at or after `refusedAt`) and lasts until its reset,
