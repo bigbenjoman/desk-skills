@@ -17,11 +17,20 @@
 //        [--terms <usage terms>] [--attribution <credit>] [--rights-until <YYYY-MM-DD>] [--version <benchmark version>]
 //     --publisher, --weights and --licence are of the --model before them. New --terms have no end unless
 //     --rights-until gives one. Exit 1 when it is refused or no result can be taken.
+//   node models-scores.mjs refresh-general <reading.json> --date <YYYY-MM-DD> --owner <owner> [the same flags but --version]
+//     takes a reading of general tasks instead, which the coding scores and the ranking never go by.
+//
+// A general reading is a JSON list of { model, effort, index, usd, minutes, tokens_in, tokens_out, evaluations,
+// capabilities }, one model at one effort each: its general index, what a task costs, takes and uses, and two objects
+// giving each evaluation's and each capability's result by name, as the source shows it. Gaps, other fields and values
+// that are not valid are treated as above. A result at an effort that is not one of Desk's is left out by name. With no
+// general figures in force, the usage terms and attribution are those of the coding scores.
 import { readFileSync, statSync } from 'node:fs';
+import { EFFORTS } from './config-schema.mjs';
 import { shellQuote } from './desk-env.mjs';
 import { isMain } from './is-main.mjs';
 import { isRealDay } from './machine.mjs';
-import { importBenchmarks, readBenchmarks } from './models-benchmarks.mjs';
+import { figureKey, importBenchmarks, isGeneral, readBenchmarks } from './models-benchmarks.mjs';
 import { MAX_BYTES } from './models-catalogue.mjs';
 import { NO_LICENCE, isObject, nameKey, over, text } from './models-common.mjs';
 import { plural } from './page-words.mjs';
@@ -61,31 +70,53 @@ const VALID = {
   flag: (v) => [true, false, 0, 1, '*'].includes(v),
   hours: (v) => ['boolean', 'number', 'string'].includes(typeof v),
 };
-function rowFault(r) {
+// What is wrong with result `r` of a reading whose fields are `fields`, each of them in `valid` checked by it, or null.
+function rowFault(r, fields, valid) {
   if (!isObject(r)) return 'is not a result';
-  const unknown = Object.keys(r).find((k) => !FIELDS.includes(k));
-  if (unknown) return `has a field Desk doesn't know, ${shown(unknown)}`;
+  const unknown = Object.keys(r).find((k) => !fields.includes(k));
+  if (unknown !== undefined) return `has a field Desk doesn't know, ${shown(unknown)}`;
   if (!text(r.model)) return 'names no model';
-  const bad = Object.keys(VALID).find((k) => !absent(r[k]) && !VALID[k](r[k]));
+  const bad = Object.keys(valid).find((k) => !absent(r[k]) && !valid[k](r[k]));
   return bad ? `(${r.model}) has a value that isn't valid, ${bad}: ${shown(r[bad])}` : null;
 }
-// The reading's results: [{ model, harness, effort, score, cost, time, caveat }], null for what a result does not give.
-function rowsOf(data) {
+// The results of reading `data`, each as `rowOf(of, r)` gives it beside its model and effort: of(field, read) is null for
+// what a result does not give.
+function resultsOf(data, fields, valid, rowOf) {
   let list;
   try { list = JSON.parse(data); } catch { refuse('the reading is not JSON'); }
   if (!Array.isArray(list) || !list.length) refuse('the reading is not a list of results');
   const seen = new Set();
   return list.map((r, i) => {
-    const fault = rowFault(r);
+    const fault = rowFault(r, fields, valid);
     if (fault) refuse(`result ${i + 1} ${fault}`);
     const of = (k, read = (v) => v) => (absent(r[k]) ? null : read(r[k]));
-    const row = { model: r.model, harness: of('harness'), effort: of('effort', (v) => v.toLowerCase()), score: of('score'), cost: of('usd', micro), time: of('min', seconds), caveat: !absent(r.usd) && !absent(r.flag) && !!r.flag };
+    const row = { model: r.model, effort: of('effort', (v) => v.toLowerCase()), ...rowOf(of, r) };
     const key = shown([nameKey(row.model), row.effort, harnessKey(row.harness)]);
     if (seen.has(key)) refuse(`result ${i + 1} gives ${row.model} at ${row.effort ?? 'no effort'} a second time`);
     seen.add(key);
     return row;
   });
 }
+// A coding reading's: [{ model, effort, harness, score, cost, time, caveat }].
+const rowsOf = (data) => resultsOf(data, FIELDS, VALID, (of, r) => ({ harness: of('harness'), score: of('score'), cost: of('usd', micro), time: of('min', seconds), caveat: !absent(r.usd) && !absent(r.flag) && !!r.flag }));
+
+// ---- a general reading -------------------------------------------------------------------------------------
+const NAMED = { evaluations: 'general_evaluation', capabilities: 'general_capability' };
+const counted = (v) => amount(v) && v > 0;
+// Results by name, no two names being one, each a number or a gap. One may be below zero.
+const named = (v) => isObject(v) && Object.entries(v).every(([name, x]) => text(name) && (absent(x) || Number.isFinite(x))) && new Set(Object.keys(v).map(nameKey)).size === Object.keys(v).length;
+const GENERAL_VALID = { effort: VALID.effort, index: amount, usd: VALID.usd, minutes: VALID.min, tokens_in: counted, tokens_out: counted, evaluations: named, capabilities: named };
+const figure = (metric, value, unit) => ({ metric, value, ...unit, ...(value === null ? { missing: 'not_published' } : {}) });
+const generalResult = (metric, value) => figure(metric, value, { unit: 'points' });
+// Its results: [{ model, effort, figures }], `figures` as models-benchmarks.mjs takes them.
+const generalRowsOf = (data) => resultsOf(data, ['model', ...Object.keys(GENERAL_VALID)], GENERAL_VALID, (of) => ({ figures: [
+  figure('general_index', of('index'), { unit: 'points' }),
+  figure('general_cost_per_task', of('usd', micro), { unit: 'micro', currency: 'USD' }),
+  figure('general_time_per_task', of('minutes', seconds), { unit: 'seconds' }),
+  figure('general_tokens_per_task', of('tokens_in'), { unit: 'tokens', token_class: 'input' }),
+  figure('general_tokens_per_task', of('tokens_out'), { unit: 'tokens', token_class: 'output' }),
+  ...Object.entries(NAMED).flatMap(([k, metric]) => Object.entries(of(k) ?? {}).map(([name, v]) => generalResult(`${metric}.${name}`, absent(v) ? null : v))),
+] }));
 
 // ---- whose they are, and what is known of each model ---------------------------------------------------------
 // The terms and credit the results are imported under: those of source `held`, but for the ones given now.
@@ -134,6 +165,7 @@ function identify(name, models, d = {}) {
 // ---- the refresh -------------------------------------------------------------------------------------------
 const FIGURES = [['coding_index', 'score', { unit: 'points' }], ['cost_per_task', 'cost', { unit: 'micro', currency: 'USD' }], ['time_per_task', 'time', { unit: 'seconds' }]];
 const RIGHTS = ['url', 'licence', 'attribution', 'rights_until'];
+const sameRights = (was, source) => RIGHTS.every((k) => (was.source[k] ?? null) === source[k]);
 // Whether result `was`, in force, already says what `row` does under `source`. A time may have been rounded to the second.
 // A figure `was` leaves out is not one it says is missing: an older set's would still stand in for it on the screen.
 function saysSame(was, row, source) {
@@ -141,7 +173,7 @@ function saysSame(was, row, source) {
   const held = (metric) => was.figures[metric]?.value ?? null;
   const time = held('time_per_task');
   return held('coding_index') === row.score && held('cost_per_task') === row.cost && (time === null || row.time === null ? time === row.time : Math.abs(time - row.time) < 1)
-    && (was.figures.cost_per_task?.caveat === true) === row.caveat && RIGHTS.every((k) => (was.source[k] ?? null) === source[k]);
+    && (was.figures.cost_per_task?.caveat === true) === row.caveat && sameRights(was, source);
 }
 // Row `row` of model `m` as a result to import. One that corrects `was` keeps what `was` is known by.
 function resultFrom(row, m, was, version, harness) {
@@ -151,11 +183,13 @@ function resultFrom(row, m, was, version, harness) {
     figures: FIGURES.map(([metric, k, unit]) => ({ metric, value: row[k], ...unit, ...(row[k] === null ? { missing: 'not_published' } : {}), ...(k === 'cost' && row.caveat ? { caveat: true } : {}) })) };
 }
 
-// The source's scores in force for `owner`, newest first. One a person took out of force says nothing of the source.
+// The source's coding scores and `general` results in force for `owner`, newest first. One a person took out of force says
+// nothing of the source.
 function scoresHeld(owner, { usage, now }) {
   const read = readBenchmarks(owner, { usage, now });
   if (read.state === 'unreadable') refuse(`the Models data can't be read: ${read.why}`);
-  return { models: read.models, scores: read.results.independent.filter((r) => r.source.site === SITE && !r.run && r.figures.coding_index && !r.held.includes('retired')) };
+  const held = read.results.independent.filter((r) => r.source.site === SITE && !r.run && !r.held.includes('retired'));
+  return { models: read.models, scores: held.filter((r) => r.figures.coding_index), general: held.filter(isGeneral) };
 }
 // The source of whichever of `scores` was imported last, whose terms and credit are the ones now recorded: an archived
 // copy imported under new terms is dated before the reading whose terms had ended.
@@ -168,6 +202,47 @@ export function rightsRefusal(owner, given = {}, { usage, now = Date.now() } = {
   }
 }
 
+// The day a reading is of, as its start.
+function dayGiven(date, now) {
+  if (date === undefined) refuse('it needs the day the scores were read, as --date YYYY-MM-DD');
+  const day = dayStart(date) ?? refuse(`--date is not a date, as in 2026-12-23: ${shown(date)}`);
+  if (!over(day, now)) refuse(`${dayText(day)} is in the future`);
+  return day;
+}
+// What answers fn(), a refusal in it as one.
+function refusable(fn) {
+  try { return fn(); } catch (e) {
+    if (e instanceof Refusal) return { status: 'refused', why: e.message };
+    throw e;
+  }
+}
+// Imports `rows` under `source` and `as_of`, but for those of a model Desk does not know enough of. resultOf(row, known, entry)
+// is a row as a result to import, null where it is in force already. `said` is what else the answer says, and `left` the
+// rows left out before.  -> refreshScores' answer
+function importRows(owner, rows, { source, as_of, known_models, details, resultOf, said, left = [] }, { usage, now }) {
+  const models = [], results = [];
+  let took = 0;
+  for (const [key, mine] of Map.groupBy(rows, (r) => nameKey(r.model))) {
+    const { known, entry, missing } = identify(mine[0].model, known_models, details.get(key));
+    if (missing) { left.push({ model: mine[0].model, results: mine.length, missing }); continue; }
+    took += mine.length;
+    if (entry) models.push(entry);
+    results.push(...mine.map((row) => resultOf(row, known, entry)).filter(Boolean));
+  }
+  const answer = { as_of, ...said, took, changed: 0, left };
+  if (!took) return { status: 'none', ...answer };
+  if (!results.length) return { status: 'unchanged', ...answer };
+
+  const got = importBenchmarks(owner, JSON.stringify({ v: 1, source, as_of, models, results }), { usage, now });
+  if (got.status === 'rejected') refuse(`the results can't be imported (${[got.code, ...(got.set_aside ?? []).map((s) => s.code)].join(', ')})`);
+  // A model an earlier revision held, and this one does not, may have been known with other weights.
+  for (const [release, its] of Map.groupBy(got.set_aside.filter((s) => s.in === 'results'), (s) => results[s.index].release)) {
+    left.push({ model: release, results: its.length, missing: ['weights that agree with the ones Desk held before'] });
+    answer.took -= its.length;
+  }
+  return { status: got.status === 'unchanged' ? 'unchanged' : 'taken', ...answer, changed: got.status === 'unchanged' ? 0 : got.coverage.kept };
+}
+
 // Imports reading `data`, given as its text, for `owner`.
 //   given: { date, version, terms, attribution, rights_until, details: [{ model, publisher, weights, licence }], archive }, all but
 //     `date` optional: `archive` the address of the public archive's copy it is from, `date` then the day of that copy
@@ -175,10 +250,8 @@ export function rightsRefusal(owner, given = {}, { usage, now = Date.now() } = {
 //      | { status: 'taken' | 'unchanged' | 'none', as_of, version, archived, took, changed, left: [{ model, results, missing: [what] }] }: `took`
 //        the results now in force, `changed` those that were not already, and `none` where every one was left out
 export function refreshScores(owner, data, given = {}, { usage, now = Date.now() } = {}) {
-  try {
-    if (given.date === undefined) refuse('it needs the day the scores were read, as --date YYYY-MM-DD');
-    const day = dayStart(given.date) ?? refuse(`--date is not a date, as in 2026-12-23: ${shown(given.date)}`);
-    if (!over(day, now)) refuse(`${dayText(day)} is in the future`);
+  return refusable(() => {
+    const day = dayGiven(given.date, now);
     if (given.version !== undefined && !text(given.version)) refuse('--version names no version');
     const rows = rowsOf(data), details = detailsFrom(given.details ?? [], rows);
 
@@ -193,40 +266,48 @@ export function refreshScores(owner, data, given = {}, { usage, now = Date.now()
     const version = scores.find((r) => r.version && bare(r.version) === bare(wanted))?.version ?? bare(wanted);
     const harnessOf = (v) => (v === null ? null : scores.find((r) => harnessKey(r.harness) === harnessKey(v))?.harness ?? HARNESS[nameKey(v)] ?? v);
 
-    const left = [], models = [], results = [];
-    let took = 0;
-    for (const [key, mine] of Map.groupBy(rows, (r) => nameKey(r.model))) {
-      const { known, entry, missing } = identify(mine[0].model, known_models, details.get(key));
-      if (missing) { left.push({ model: mine[0].model, results: mine.length, missing }); continue; }
-      took += mine.length;
-      if (entry) models.push(entry);
-      for (const row of mine) {
-        const was = known && onDay.find((r) => r.model_id === known.id && r.as_of === as_of && r.version === version && r.effort === row.effort && harnessKey(r.harness) === harnessKey(row.harness));
-        if (entry || !was || !saysSame(was, row, source)) results.push(resultFrom(row, entry ?? known, was, version, harnessOf(row.harness)));
-      }
-    }
-    const said = { as_of, version, archived, took, changed: 0, left };
-    if (!took) return { status: 'none', ...said };
-    if (!results.length) return { status: 'unchanged', ...said };
+    const resultOf = (row, known, entry) => {
+      const was = known && onDay.find((r) => r.model_id === known.id && r.as_of === as_of && r.version === version && r.effort === row.effort && harnessKey(r.harness) === harnessKey(row.harness));
+      return entry || !was || !saysSame(was, row, source) ? resultFrom(row, entry ?? known, was, version, harnessOf(row.harness)) : null;
+    };
+    return importRows(owner, rows, { source, as_of, known_models, details, resultOf, said: { version, archived } }, { usage, now });
+  });
+}
 
-    const got = importBenchmarks(owner, JSON.stringify({ v: 1, source, as_of, models, results }), { usage, now });
-    if (got.status === 'rejected') refuse(`the results can't be imported (${[got.code, ...(got.set_aside ?? []).map((s) => s.code)].join(', ')})`);
-    // A model an earlier revision held, and this one does not, may have been known with other weights.
-    for (const [release, its] of Map.groupBy(got.set_aside.filter((s) => s.in === 'results'), (s) => results[s.index].release)) {
-      left.push({ model: release, results: its.length, missing: ['weights that agree with the ones Desk held before'] });
-      said.took -= its.length;
-    }
-    return { status: got.status === 'unchanged' ? 'unchanged' : 'taken', ...said, changed: got.status === 'unchanged' ? 0 : got.coverage.kept };
-  } catch (e) {
-    if (e instanceof Refusal) return { status: 'refused', why: e.message };
-    throw e;
-  }
+// The figures of general row `row`, and those result `was` gives by a name `row` does not, now missing: an import takes
+// none out, so a name left out of a correction would stand.
+const figuresFrom = (row, was) => {
+  const has = new Set(row.figures.map(figureKey));
+  return [...row.figures, ...Object.keys(was?.figures ?? {}).filter((k) => !has.has(k)).map((k) => generalResult(k, null))];
+};
+// Imports general reading `data`, as refreshScores does a coding one.
+//   given: refreshScores', less `version` and `archive`
+//   -> refreshScores' answer, `general` true in place of `version` and `archived`. One of `left` at an effort Desk does not
+//      know says `why` in place of `missing`
+export function refreshGeneral(owner, data, given = {}, { usage, now = Date.now() } = {}) {
+  return refusable(() => {
+    const as_of = dayGiven(given.date, now), rows = generalRowsOf(data), details = detailsFrom(given.details ?? [], rows);
+    const { models: known_models, scores, general } = scoresHeld(owner, { usage, now });
+    const source = { url: URL_OF, ...sourceFrom(lastRecorded(general) ?? lastRecorded(scores), given, now) };
+
+    const known_effort = (r) => EFFORTS.includes(r.effort);
+    const left = rows.filter((r) => !known_effort(r)).map((r) => ({ model: `${r.model} at ${r.effort ?? 'no effort'}`, results: 1, why: r.effort === null ? 'The reading gives no effort for it.' : `Desk doesn't know the effort ${r.effort}.` }));
+    const resultOf = (row, known, entry) => {
+      const was = known && general.find((r) => r.model_id === known.id && r.as_of === as_of && r.effort === row.effort), figures = figuresFrom(row, was);
+      if (!entry && was && sameRights(was, source) && figures.every((f) => was.figures[figureKey(f)]?.value === f.value)) return null;
+      const m = entry ?? known;
+      return { publisher: m.publisher, release: m.release, basis: 'independent', version: null, harness: null, harness_version: null, effort: row.effort,
+        missing: { version: 'not_observed', harness: 'not_applicable', harness_version: 'not_applicable' }, figures };
+    };
+    return importRows(owner, rows.filter(known_effort), { source, as_of, known_models, details, resultOf, said: { general: true }, left }, { usage, now });
+  });
 }
 
 // ---- the command line --------------------------------------------------------------------------------------
 const USAGE = `usage: models-scores.mjs refresh <reading.json> --date <YYYY-MM-DD> --owner <owner>
          [--model <name> [--publisher <name>] [--weights <open|closed>] [--licence <licence>]]...
-         [--terms <usage terms>] [--attribution <credit>] [--rights-until <YYYY-MM-DD>] [--version <benchmark version>]`;
+         [--terms <usage terms>] [--attribution <credit>] [--rights-until <YYYY-MM-DD>] [--version <benchmark version>]
+       models-scores.mjs refresh-general <reading.json> --date <YYYY-MM-DD> --owner <owner> [the same flags but --version]`;
 const FLAGS = { '--date': 'date', '--owner': 'owner', '--terms': 'terms', '--attribution': 'attribution', '--rights-until': 'rights_until', '--version': 'version' };
 const OF_MODEL = { '--publisher': 'publisher', '--weights': 'weights', '--licence': 'licence' };
 
@@ -246,34 +327,33 @@ export function argsOf(argv) {
 }
 
 const flagsFor = ({ model, missing }) => [`--model ${shellQuote(model)}`, ...missing.map((what) => (what.startsWith('publisher') ? "--publisher '<publisher>'" : what.startsWith('open-weight') ? "--weights open --licence '<licence>'" : "--weights closed (or --weights open --licence '<licence>')"))].join(' ');
-// What refreshScores came to, in lines. One of `left` may say `why` it was left out in place of what is missing.
-export function reportOf({ status, why, as_of, version, archived, took, changed, left }) {
+// What refreshScores or refreshGeneral came to, in lines. One of `left` may say `why` it was left out in place of what is missing.
+export function reportOf({ status, why, as_of, version, archived, general, took, changed, left }) {
   if (status === 'refused') return [`Refused: ${why}. The scores in force are unchanged.`];
   const out = left.reduce((n, l) => n + l.results, 0), unknown = left.filter((l) => !l.why);
   return [
     status === 'none' ? `Took no results and left out ${out}. The scores in force are unchanged.`
       : status === 'unchanged' ? `Nothing changed. The ${plural(took, 'result')} it could take ${took === 1 ? 'is' : 'are'} already in force. Left out ${out}.`
         : `Took ${plural(took, 'result')} and left out ${out}.${changed < took ? ` New or changed: ${changed}. Already in force: ${took - changed}.` : ''}`,
-    `${archived ? 'Archived' : 'Read'} on ${dayText(as_of)}. Coding Agent Index v${bare(version)}.`,
+    `${archived ? 'Archived' : 'Read'} on ${dayText(as_of)}. ${general ? 'General figures, which rank nothing' : `Coding Agent Index v${bare(version)}`}.`,
     ...left.map((l) => `Left out ${l.model} (${plural(l.results, 'result')}). ${l.why ?? `Desk doesn't know its ${l.missing.join(' or its ')}.`}`),
     ...(unknown.length ? ['To take what was left out, run the command again and add:', ...unknown.map((l) => `  ${flagsFor(l)}`)] : []),
   ];
 }
 
 // What each subcommand runs, given its file and flags. -> exit code
-export const SUBCOMMANDS = {
-  refresh(file, { owner, ...rest }) {
-    if (statSync(file).size > MAX_BYTES) throw new Error(`${file} is over ${MAX_BYTES} bytes`);
-    const got = refreshScores(owner, readFileSync(file, 'utf8'), rest);
-    const failed = ['refused', 'none'].includes(got.status);
-    for (const line of reportOf(got)) (failed ? console.error : console.log)(line);
-    return failed ? 1 : 0;
-  },
+const running = (refresh) => (file, { owner, ...rest }) => {
+  if (statSync(file).size > MAX_BYTES) throw new Error(`${file} is over ${MAX_BYTES} bytes`);
+  const got = refresh(owner, readFileSync(file, 'utf8'), rest);
+  const failed = ['refused', 'none'].includes(got.status);
+  for (const line of reportOf(got)) (failed ? console.error : console.log)(line);
+  return failed ? 1 : 0;
 };
+export const SUBCOMMANDS = { refresh: running(refreshScores), 'refresh-general': running(refreshGeneral) };
 
 function main(argv) {
   const { words: [cmd, file, ...more], given } = argsOf(argv) ?? { words: [] };
-  if (!Object.hasOwn(SUBCOMMANDS, cmd) || !file || more.length || !given.owner) { console.error(USAGE); return 2; }
+  if (!Object.hasOwn(SUBCOMMANDS, cmd) || !file || more.length || !given.owner || (cmd === 'refresh-general' && given.version !== undefined)) { console.error(USAGE); return 2; }
   return SUBCOMMANDS[cmd](file, given);
 }
 
