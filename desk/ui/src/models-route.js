@@ -38,7 +38,7 @@ const nextOf = ({ held, catalogue_held }) => (held.includes('prohibited_model') 
 export const eligibility = (r) => (!r.runnable ? r.covered ? { word: 'Held', tone: 'warn' } : { word: 'Not eligible', tone: 'plain' }
   : r.held.length ? { word: 'Check quota', tone: 'warn' } : { word: 'Eligible', tone: 'good' });
 
-const ORDER = { balance: 'on balance', quality: 'for quality', cost: 'for cost', speed: 'for speed' };
+const ORDER = { balance: 'on balance', plan: 'on your plans',quality: 'for quality', cost: 'for cost', speed: 'for speed' };
 // Why a route is recommended for model `m` (a row of the catalogue ranked by `order`), or is not.
 export function rationale(r, m, order) {
   const why = whyOf(r);
@@ -54,8 +54,6 @@ export function rationale(r, m, order) {
   return `You can use it: ${cover}. ${effortName(best.effort)} does better ${ORDER[order]}${top === own ? '' : `, ${top} against ${own}`}.${check}`;
 }
 
-// Whether route `r` is a way to run its model at `effort`: any is where none was asked for.
-export const isAt = (r, effort) => effort == null || r.effort === effort;
 // Its routes, those at `effort` first, then those that can be used, else as the server gives them.
 export const inOrder = (routes, effort) => [...routes].sort((a, b) => (b.effort === effort) - (a.effort === effort) || b.runnable - a.runnable || b.covered - a.covered);
 
