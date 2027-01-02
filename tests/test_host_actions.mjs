@@ -536,6 +536,108 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   t('worktreeHead reads a worktree\'s commit, and null where there is none', `${worktreeHead(wt)?.length} ${worktreeHead(S)}`, '40 null');
 }
 
+// DS-2148: a worker's "Not reached:" list is its own note of later steps, whatever its wording, and a ticket
+// left waiting on a result file nothing writes waits on the action instead.
+{
+  const S = scratch('host-tail-');
+  const wt = join(S, 'wt');
+  mkdirSync(wt);
+  execFileSync('git', ['init', '-q', wt]);
+  execFileSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'one']);
+  const head = worktreeHead(wt), state = join(S, 'state'), dir = join(S, 'host');
+  const registry = createRegistry([{ id: 'compare-pass', capability: 'read', bins: ['/bin/echo'], params: {}, run: () => ({ bin: '/bin/echo', args: ['{"verdict":"same"}'] }) }]);
+  // The pass on one ticket parked on `question`, its queue held here.
+  const pass = (key, question, clears = { kind: 'none' }, { dry = false, dropped = false } = {}) => {
+    const ticket = { key, state: 'parked', lane: 'A', worktree: wt, park: { question, clears_when: clears } };
+    const report = { parked: [], clears: [] }, requeued = [];
+    const q = (cmd, k, ...fields) => { for (const f of fields) { const [, name, v] = /^park\.(\w+)=(.*)$/s.exec(f); ticket.park[name] = name === 'clears_when' ? JSON.parse(v) : v; } };
+    const run = hostActionsRun({ env: { configValues: (id) => (id === 'host-actions' ? ['compare-pass'] : ['none']), permission: () => 'no' }, dir, dry, q, qRun: () => ({ ok: true, out: '' }), report, main: wt, base: () => 'HEAD',
+      slug: 'acme/widgets', ticketText: () => '', isSpine: () => false, ticketNow: () => (dropped ? undefined : ticket), requeueWithFixtures: (t, outputs) => { requeued.push(outputs[0].name); }, state, bootMs: 0, registry });
+    return { ticket, report, requeued, run, ask: () => run.requestOf(ticket, question, 'shadow'), step: () => run.step([ticket]) };
+  };
+  // The texts as the workers of DS-2050, DS-2009 and DS-2046 parked on them.
+  const REAL = {
+    'DS-2050': "host action compare-pass {}. Not reached: recording the AC3 result in PR #3169's body and on the ticket, the review at the new head",
+    'DS-2009': "host action compare-pass {}. Not reached: the PR body's compare_pass line, the review of the new head, which the pass sends",
+    'DS-2046': 'host action compare-pass {}. Not reached: AC3 (pass comparison), self-review, draft PR, review post, Jira comment, Jira transition',
+  };
+  for (const [key, text] of Object.entries(REAL)) {
+    const x = pass(key, text);
+    t(`DS-2148 AC1 AC2 ${key}'s park asks for its comparison at its commit`, j([x.ask(), x.report.parked]), j([{ handler: 'compare-pass', params: {}, head }, []]));
+  }
+  const asks = (text) => { const x = pass('HT-1', text); return [x.ask()?.handler ?? null, x.report.parked]; };
+  for (const text of ['Please run host action compare-pass {}. Not reached: the PR', 'I need you to run host action compare-pass {}. Not reached: the PR',
+    'Need host action compare-pass {}: AC3 compares the two passes. Not reached: the PR', 'host action compare-pass {}, which AC3 needs. Not reached: the PR',
+    "host action compare-pass {}. Not reached: recording the AC3 result in PR #3169's body; the review at the new head; the Jira comment.",
+    'AC3 needs host action compare-pass {}. Not reached: the PR', 'For AC3 and AC4, run the host action compare-pass {}', 'Waiting on `host action compare-pass {}` (for AC3).', 'So I need to run host action compare-pass {} because AC3 needs it',
+    'host action compare-pass {} Not reached: the review verdict, confirm AC4, the Jira comment','host action compare-pass {} (not reached: the PR, answer the review)']) {
+    t(`DS-2148 "${text}" asks for nothing else`, j(asks(text)), j(['compare-pass', []]));
+  }
+  for (const [text, beside] of [
+    ['host action compare-pass {}. Which fee should the page show? Not reached: the PR', 'Which fee should the page show?'],
+    ['host action compare-pass {}. Not reached: the PR. Please confirm the fee.', 'Please confirm the fee.'],
+    ['host action compare-pass {}, and please confirm the fee. Not reached: the PR', 'host action compare-pass, and please confirm the fee.'],
+    ['Confirm the fee, then host action compare-pass {}. Not reached: the PR', 'Confirm the fee, then host action compare-pass.'],
+    ['Confirm the fee before host action compare-pass {}. Not reached: the PR', 'Confirm the fee before host action compare-pass.'],
+    ['Add the config row, then host action compare-pass {}. Not reached: the PR', 'Add the config row, then host action compare-pass.'],
+    ['host action compare-pass {}, and let me know which fee to show. Not reached: the PR', 'host action compare-pass, and let me know which fee to show.'],
+    ['host action compare-pass {}: confirm the fee. Not reached: the PR', 'host action compare-pass: confirm the fee.'],
+    ['host action compare-pass {}. Not reached: the PR; please confirm the fee.', 'please confirm the fee.'],
+    // In words no list of request verbs holds.
+    ['Merge #3169, then host action compare-pass {}. Not reached: the PR', 'Merge #3169, then host action compare-pass.'],
+    ['host action compare-pass {} once #3169 is merged. Not reached: the PR', 'host action compare-pass once #3169 is merged.'],
+    ['host action compare-pass {}, which AC3 needs, and rotate the key. Not reached: the PR', 'host action compare-pass, which AC3 needs, and rotate the key.'],
+    ['host action compare-pass {}: AC3 needs the fee settled. Not reached: the PR', 'host action compare-pass: AC3 needs the fee settled.'],
+    ['The fee is undecided, so run host action compare-pass {}. Not reached: the PR', 'The fee is undecided, so run host action compare-pass.'],
+    ['Do not run host action compare-pass {}. Not reached: the PR', 'Do not run host action compare-pass.'],
+    ['host action compare-pass {}, then host action replay {"suite": "test_pass_x.sh"}. Not reached: the PR', 'host action compare-pass, then host action replay {"suite": "test_pass_x.sh"}.'],
+    ['host action compare-pass {}. Подтвердите цену. Not reached: the PR', 'Подтвердите цену.'],
+  ]) {
+    t(`DS-2148 AC3 "${text}" runs nothing, and the pass says why`, j(asks(text)), j([null, [`HT-1: host action compare-pass did not run: its park asks for something else beside it ("${beside}")`]]));
+  }
+
+  // AC5: parked by an earlier release, and left by the decider on the file only the run writes.
+  const waits = (key, at = head) => ({ kind: 'file-exists', path: join(state, 'fixtures', key, `host-compare-pass-${at}.json`), root: 'abs' });
+  const old = pass('DS-2050', REAL['DS-2050'], waits('DS-2050'));
+  old.step();
+  t('DS-2148 AC5 a ticket waiting on the file with no run has its comparison run', j([old.ticket.park.clears_when, old.requeued]), j([{ kind: 'host-action', handler: 'compare-pass', params: {}, head }, [`host-compare-pass-${head}`]]));
+  const again = pass('DS-2050', REAL['DS-2050'], waits('DS-2050'));
+  again.step();
+  t('DS-2148 AC5 one whose comparison is recorded is not run again, and waits for an answer', j([again.ticket.park.clears_when, again.requeued, again.report.parked[0]]), j([{ kind: 'none' }, [], `DS-2050: host action compare-pass did not run: it was already handled at ${head.slice(0, 9)}`]));
+  const moved = pass('HT-2', REAL['DS-2009'], waits('HT-2', 'd'.repeat(40)));
+  moved.step();
+  t('DS-2148 AC5 the run is at the commit the worktree is at now', j(moved.requeued), j([`host-compare-pass-${head}`]));
+  const more = pass('HT-3', 'host action compare-pass {}. Which fee should the page show?', waits('HT-3'));
+  more.step();
+  t('DS-2148 AC3 one whose park asks for more runs nothing, and no longer waits on the file', j([more.ticket.park.clears_when, more.requeued]), j([{ kind: 'none' }, []]));
+  for (const [key, what, clears] of [
+    ['HT-8', 'its worktree\'s copy', { path: `.desk-fixtures/HT-8/host-compare-pass-${head}.json`, root: 'worktree' }],
+    ['HT-9', 'that copy by its full path', { path: join(wt, '.desk-fixtures', 'HT-9', `host-compare-pass-${head}.json`), root: 'abs' }],
+    ['HT-10', 'the file in no ticket\'s folder', { path: `host-compare-pass-${head}.json`, root: 'worktree' }],
+    ['HT-11', 'the file with its commit left as <head>', { path: 'fixtures/HT-11/host-compare-pass-<head>.json', root: 'state' }],
+    ['HT-12', 'the record of its run', { path: `host-actions/HT-12-${head}-compare-pass.json`, root: 'state' }],
+  ]) {
+    const x = pass(key, REAL['DS-2050'], { kind: 'file-exists', ...clears });
+    x.step();
+    t(`DS-2148 AC5 a ticket waiting on ${what} has its comparison run`, j([x.ticket.park.clears_when.kind, x.requeued]), j(['host-action', [`host-compare-pass-${head}`]]));
+  }
+  const dry = pass('HT-4',REAL['DS-2046'], waits('HT-4'), { dry: true });
+  dry.step();
+  t('DS-2148 a dry run changes nothing', j([dry.ticket.park.clears_when, dry.requeued]), j([waits('HT-4'), []]));
+  mkdirSync(join(state, 'fixtures', 'HT-5'), { recursive: true });
+  writeFileSync(waits('HT-5').path, '{}');
+  const there = pass('HT-5', REAL['DS-2046'], waits('HT-5'));
+  there.step();
+  t('DS-2148 a file that is there is left for its own check to clear', j([there.ticket.park.clears_when, there.requeued]), j([waits('HT-5'), []]));
+  const bare = pass('HT-6', '');
+  bare.ticket.park = null;
+  bare.step();
+  t('DS-2148 a parked ticket with no park recorded is left alone', j([bare.ticket.park, bare.requeued, bare.report]), j([null, [], { parked: [], clears: [] }]));
+  const dropped = pass('HT-7', REAL['DS-2046'], waits('HT-7'), { dropped: true });
+  dropped.step();
+  t('DS-2148 a ticket dropped from the queue since the pass read it is passed over', j([dropped.requeued, dropped.report]), j([[], { parked: [], clears: [] }]));
+}
+
 // DS-1162: the gateway broker makes one capped AI Gateway call with the repo's test key, on input the
 // worker committed, and hands back the response as the ticket's fixture. A stub gateway and a stub ledger here.
 {

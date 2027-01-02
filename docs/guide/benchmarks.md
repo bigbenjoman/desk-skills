@@ -49,8 +49,11 @@ node ~/.claude/desk/bin/skill-eval.mjs --finders --eval evals/finders/<set>.json
 
 With `--compare-reading`, each Claude seat runs twice on every PR, on the live prompt and on the same
 prompt told to read less, and the report compares the two. With `--compare-models`, each seat runs on
-Opus and on Sonnet, and the report says for each whether Sonnet passed. `finder-set.mjs` builds an eval
-file from a repo's merged PRs and the reviews desk posted on them. All are in `evals/finders/README.md`.
+Opus and on Sonnet, on PRs holding a bug it found itself on Opus in a past review, and the report says for
+each whether Sonnet passed. It stops before any model runs where a seat has fewer than 20 such PRs, where
+what a pair last cost is unknown and `--pair-usd` gives no estimate, or where the cap is too small for 20
+pairs. `finder-set.mjs` builds an eval file from a repo's merged PRs and the review rounds desk kept for
+them. All are in `evals/finders/README.md`.
 
 **`bench.mjs`** runs named arms over frozen tasks taken from real merged tickets. Each run gets a
 throwaway checkout of the task's repo at the commit the ticket started from: a repository of its

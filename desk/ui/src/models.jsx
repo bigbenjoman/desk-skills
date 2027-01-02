@@ -14,7 +14,7 @@ import { useRead } from './connection.jsx';
 import { useKept } from './kept.js';
 import { RefreshButton, ResourceStamp, Unanswered } from './loading.jsx';
 import {
-  activeFilters, arenaText, byEffort, costText, creditsOf, daysOld, dayText, eachText, effortName, EFFORTS, effortWhy, FIELDS, indexText, inScope, limitsOf, localBrief, localSaid, macText, memoryText, nameAt,
+  activeFilters, arenaText, byEffort, costText, creditsOf, daysOld, dayText, eachText, effortName, EFFORTS, effortWhy, FIELDS, indexText, inScope, limitsOf, localBrief, localSaid, macText, measuredElsewhere, memoryText, nameAt,
   OLD_DAYS, optionsOf, pickOf, pickWhy, planNames, readText, rowsOf, runsOn, SCOPE_SAID, SCOPES, scoreText, timeText, verdictOf,
 } from './models-catalogue.js';
 import { Compare, useCompared } from './models-compare.jsx';
@@ -28,12 +28,14 @@ import { ROUTING } from './routing.js';
 import { Routing, useRouting } from './routing.jsx';
 import { Button, useDialog } from './system.jsx';
 import { useNow } from './usage-figures.js';
-import { listed, plural } from './words.js';
+import { capital, listed, plural } from './words.js';
 
 const VIEWS = [['ranked', '/models', 'Ranked'], ['efforts', '/models/efforts', 'Effort levels'], ['local', '/models/local', '8 local agents']];
 const COMPARE = '/models/compare', REGISTRY = '/models/sources';
 const viewOf = (path) => ({ [COMPARE]: 'compare', [REGISTRY]: 'sources' }[path] ?? VIEWS.find(([, to]) => to === path)?.[0] ?? 'ranked');
-const ORDERS = [['balance', 'Balanced', 'Best balance'], ['quality', 'Best quality', 'Best quality'], ['cost', 'Lowest cost', 'Best on a budget'], ['speed', 'Fastest', 'Best for speed']];
+// Each order with its name, and what the pick is called under it.
+const ORDERS = [['balance', 'Balanced', 'Best balance'], ['plan', 'On my plans', 'Best on your plans'], ['quality', 'Quality first', 'Best for quality'], ['cost', 'Cost first', 'Best on a budget'], ['speed', 'Speed first', 'Best for speed']];
+const weightsText = (w) => capital([['coding', w.coding_index], ['cost', w.cost], ['time', w.time]].filter(([, n]) => n > 0).map(([name, n]) => `${name} ${n}%`).join(', '));
 // Every harness together: the index scores each model in one of its own, and each row says which. Each url names its owner,
 // so nothing kept of one owner's is ever drawn as another's.
 const urlOf = (query, owner) => `/api/models?${query}&harness=any&limit=200${owner ? `&owner=${encodeURIComponent(owner)}` : ''}`;
@@ -56,7 +58,7 @@ function Bar({ parts, className = '' }) {
 // ---- what every view shares ----------------------------------------------------------------------------
 const indexCredits = (items) => creditsOf(items.flatMap((m) => m.efforts.map((e) => e.source)));
 
-// Memoised, as the pick is: both read every model, which a keystroke in the search changes nothing of.
+// Memoised: it reads every model, which a keystroke in the search changes nothing of.
 const Credit = memo(function Credit({ body, children }) {
   const { ranking, items, fx } = body;
   const rate = fx?.[ranking.currency];
@@ -88,17 +90,17 @@ function nothing(body, ranked) {
 }
 
 // ---- Ranked --------------------------------------------------------------------------------------------
-const Pick = memo(function Pick({ m, order, scope, items, fx }) {
-  const best = m.efforts[0];
+const Pick = memo(function Pick({ m, e, note, ranking: { order, weights }, scope, items, fx }) {
   return (
     <section aria-live="polite" data-pick={m.id} className="mb-[18px] flex flex-wrap items-center gap-x-8 gap-y-[18px] rounded-lg bg-primary px-5 py-[18px] text-[13px] text-primary-fg">
       <div className="flex-[1_1_320px]">
         <div className="font-medium">{ORDERS.find(([id]) => id === order)[2]}{SCOPE_SAID[scope]}</div>
-        <h2 className="mt-0.5 mb-1 text-[26px] leading-[30px] font-semibold tracking-tight">{nameAt(m, best, ' at ')}</h2>
-        <div>{pickWhy(best, items)}</div>
+        <h2 className="mt-0.5 mb-1 text-[26px] leading-[30px] font-semibold tracking-tight">{nameAt(m, e, ' at ')}</h2>
+        <div>{pickWhy(e, items, weights)}</div>
+        {note && <div data-measured-in="">{note}</div>}
       </div>
       <dl className="m-0 flex flex-wrap gap-x-6 gap-y-3.5">
-        {[['Coding index', indexText(best)], ['Cost per task', costText(best, fx)], ['Time per task', timeText(best)]].map(([label, value]) => (
+        {[['Coding index', indexText(e)], ['Cost per task', costText(e, fx)], ['Time per task', timeText(e)]].map(([label, value]) => (
           <div key={label} className="flex min-w-23 flex-col-reverse justify-end">
             <dt className="text-xs">{label}</dt><dd className="m-0 text-[26px] leading-[30px] font-semibold tracking-tight tabular-nums">{value}</dd>
           </div>
@@ -111,7 +113,7 @@ const Pick = memo(function Pick({ m, order, scope, items, fx }) {
 // One with no score has no bar either: an empty one would read as a score of nothing.
 function Score({ e }) {
   if (e?.score == null) return <span className="text-xs text-muted-fg">{scoreText(e)}</span>;
-  return <div className="flex items-center gap-[9px]"><span className="w-6 font-semibold">{scoreText(e)}</span><Bar className="h-1.5 flex-1" parts={[['bg-bar', Math.max(2, e.score)]]} /></div>;
+  return <div className="flex items-center gap-[9px]"><span className="w-9 font-semibold">{scoreText(e)}</span><Bar className="h-1.5 flex-1" parts={[['bg-bar', Math.max(2, e.score)]]} /></div>;
 }
 function Figures({ e, fx, strong = false }) {
   if (!e?.measured) return <><td className={`${CELL} text-right text-xs text-muted-fg`}>Not measured</td><td className={FIGURE}>–</td><td className={FIGURE}>–</td></>;
@@ -120,15 +122,17 @@ function Figures({ e, fx, strong = false }) {
 
 // Drawn again only when something of its own changes, so a keystroke draws the rows it brings in and no others.
 // `shown` is the row of these whose route drawer was last opened (rowKey), and onShow(m, key, effort) opens one's.
+// `picked` is the tick, and `pick` the effort row recommended: its own row is marked where it shows, else its model's.
 const rowKey = (id, effort) => (effort === undefined ? id : `${id}:${effort ?? ''}`);
 const SHOWN = 'bg-muted *:first:shadow-[inset_3px_0_0_var(--primary)]';
 const NAME = 'cursor-pointer rounded-sm text-left hover:underline focus-visible:outline-offset-0';
-const ModelRows = memo(function ModelRows({ m, best, efforts, local, fx, isPick, picked, full, onPick, open, onOpen, shown, onShow }) {
+const ModelRows = memo(function ModelRows({ m, best, efforts, local, fx, pick, picked, full, onPick, open, onOpen, shown, onShow }) {
   const { on, note } = runsOn(m, best);
   const brief = localBrief(m, local);
   const several = efforts.length > 1;
   const name = nameAt(m, best?.measured ? best : null), isShown = shown === rowKey(m.id);
-  const tint = isShown ? SHOWN : isPick ? 'bg-pick' : 'bg-background';
+  const under = several && open && pick !== best ? pick : null;
+  const tint = isShown ? SHOWN : pick && !under ? 'bg-pick' : 'bg-background';
   return (
     <>
       <tr data-row={m.id} data-picked={picked ? '' : undefined} aria-current={isShown || undefined} className={tint}>
@@ -150,7 +154,7 @@ const ModelRows = memo(function ModelRows({ m, best, efforts, local, fx, isPick,
         <td className={CELL} data-local=""><Tag word={brief.word} tone={brief.tone} />{brief.note && <Sub>{brief.note}</Sub>}</td>
       </tr>
       {several && open && efforts.filter((e) => e !== best).sort(byEffort).map((e) => (
-        <tr key={e.effort} data-effort={e.effort ?? ''} aria-current={shown === rowKey(m.id, e.effort) || undefined} className={shown === rowKey(m.id, e.effort) ? SHOWN : 'bg-subtle'}>
+        <tr key={e.effort} data-effort={e.effort ?? ''} aria-current={shown === rowKey(m.id, e.effort) || undefined} className={shown === rowKey(m.id, e.effort) ? SHOWN : e === under ? 'bg-pick' : 'bg-subtle'}>
           <th scope="row" className={`${CELL} pl-9 text-left font-normal`}><button type="button" aria-haspopup="dialog" aria-label={`${m.release} at ${effortName(e.effort)}, route details`} onClick={() => onShow(m, rowKey(m.id, e.effort), e.effort)} className={NAME}>{effortName(e.effort)}</button></th>
           <td className={CELL}><Score e={e} /></td>
           <Figures e={e} fx={fx} />
@@ -216,8 +220,8 @@ function Ranked({ body, local, localWhy, now, order, setOrder, held, setPicked, 
   const ticked = useMemo(() => new Set(held.map(pickedModel)), [held]);
   const among = useMemo(() => inScope(items, scope, local), [items, scope, local]);
   const rows = useMemo(() => rowsOf(among, { query, filters, fx, now }), [among, query, filters, fx]);
-  const pick = useMemo(() => pickOf(among, scope), [among, scope]);
-  const open = opened ?? pick?.id;
+  const pick = useMemo(() => pickOf(rows), [rows]);
+  const open = opened ?? pick?.m.id;
   const active = activeFilters(filters).length;
   const toggle = useCallback((m, best) => {
     const on = held.some((x) => pickedModel(x) === m.id), full = !on && held.length >= MAX_PICKED;
@@ -228,7 +232,7 @@ function Ranked({ body, local, localWhy, now, order, setOrder, held, setPicked, 
   const clear = () => { setQuery(''); setFilters({}); };
   return (
     <>
-      {pick && <Pick m={pick} order={ranking.order} scope={scope} items={items} fx={fx} />}
+      {pick && <Pick m={pick.m} e={pick.e} note={measuredElsewhere(pick)} ranking={ranking} scope={scope} items={items} fx={fx} />}
       <div className="mb-2.5 flex flex-wrap items-center gap-x-3 gap-y-2.5 text-[13px]">
         <input type="search" aria-label="Find a model" placeholder="Find a model" value={query} onChange={(e) => setQuery(e.target.value)} className={`${CONTROL} w-50 placeholder:text-muted-fg`} />
         <select aria-label="Which models" value={scope} onChange={(e) => setScope(e.target.value)} className={`${CONTROL} font-medium`}>{SCOPES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>
@@ -242,17 +246,17 @@ function Ranked({ body, local, localWhy, now, order, setOrder, held, setPicked, 
         <div role="group" aria-labelledby="models-rank-by" className={GROUP}>
           {ORDERS.map(([id, label]) => <button key={id} type="button" aria-pressed={order === id} onClick={() => setOrder(id)} className={chosen(order === id)}>{label}</button>)}
         </div>
-        <span data-weights="" className="text-muted-fg">Coding {ranking.weights.coding_index}%, cost {ranking.weights.cost}%, time {ranking.weights.time}%</span>
+        <span data-weights="" className="text-muted-fg">{weightsText(ranking.weights)}</span>
       </div>
       {rows.length > 0 ? (
         <Table label="Models, best first" min="min-w-[780px] min-[1200px]:min-w-[900px]">
           <thead><tr>
-            <Th width="31%" sub="Each model at its best effort">Model and effort</Th><Th width="11%" sub="Out of 100">Balance</Th>
+            <Th width="31%" sub="Each model at its best effort">Model and effort</Th><Th width="11%" sub="Out of 100">{ORDERS.find(([id]) => id === ranking.order)[1]}</Th>
             <Th width="11%" right sub="Higher is better">Coding index</Th><Th width="11%" right sub="Lower is better">Cost per task</Th><Th width="11%" right sub="Lower is better">Time per task</Th>
             <Th width="12%" sub="Your plan">Runs on</Th><Th width="13%" sub="256 GB Mac">8 local agents</Th>
           </tr></thead>
           <tbody>{rows.slice(0, most).map(({ m, best, efforts }) => (
-            <ModelRows key={m.id} m={m} best={best} efforts={efforts} fx={fx} local={local.get(m.id)} isPick={m === pick} picked={ticked.has(m.id)} full={held.length >= MAX_PICKED}
+            <ModelRows key={m.id} m={m} best={best} efforts={efforts} fx={fx} local={local.get(m.id)} pick={m === pick?.m ? pick.e : null} picked={ticked.has(m.id)} full={held.length >= MAX_PICKED}
               onPick={toggle} open={open === m.id} onOpen={unfold} shown={routed?.id === m.id ? routed.key : null} onShow={show} />
           ))}</tbody>
         </Table>
@@ -340,11 +344,11 @@ function LocalRow({ m, limits: { agents, memory_gb } }) {
 function LocalAgents({ body, ranked }) {
   const { items, local: limits, arena } = body;
   if (!items.length) return <Notice data-state="no-local" title="No open-weight models yet">Desk can’t say what a Mac Studio could run until the catalogue holds a model with open weights.</Notice>;
-  const pick = ranked ? pickOf(inScope(ranked.items, 'mine', new Map()), 'mine') : null;
-  const { head, why } = localSaid(items, pick && { m: pick, best: pick.efforts[0] }, limits);
+  const pick = ranked ? pickOf(rowsOf(ranked.items)) : null;
+  const { head, why } = localSaid(items, pick && { m: pick.m, best: pick.e }, limits);
   const tested = items.filter((m) => m.local.total_tokens_per_second != null);
   const contexts = [...new Set(tested.map((m) => m.local.context_per_agent).filter((n) => n != null))].sort((a, b) => a - b);
-  const scores = creditsOf([...items.map((m) => m.coding_source), pick?.efforts[0].source]);
+  const scores = creditsOf([...items.map((m) => m.coding_source), pick?.e.source]);
   const sizes = creditsOf(items.map((m) => m.local.size_source)), speeds = creditsOf(tested.map((m) => m.local.source));
   return (
     <>
